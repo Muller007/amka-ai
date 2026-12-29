@@ -65,3 +65,9 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.temp
+
+# Web companion (React/Vite)
+frontend/node_modules/
+frontend/dist/
+frontend/.env*
+frontend/coverage/

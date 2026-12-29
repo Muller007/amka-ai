@@ -18,6 +18,25 @@
 
 ---
 
+## AMKA web companion (new MVP)
+
+This repository is the canonical home for both AMKA's WhatsApp-first backend and the responsive AMKA Finance web companion. The web app lives in [`frontend/`](frontend/README.md); the original Python backend and its documentation remain unchanged.
+
+The web companion is a **local demonstration**, not a live financial service. Its ledger uses fictional data stored in the browser and does not connect to the Python backend, WhatsApp, banks, lenders, AI services or a production database. Do not enter real financial records. The existing backend's deployment, credentials, authentication and database must be reviewed separately before any production integration.
+
+To run the web companion (Node.js 22.12+):
+
+```sh
+cd frontend
+npm ci
+npm test
+npm run dev
+```
+
+For Vercel configure the project root as `frontend`, framework Vite, build command `npm run build`, and output directory `dist`. No environment variables are required for the local demo.
+
+---
+
 ## 🧠 Overview
 
 **AMKA** is an AI-powered WhatsApp assistant that wakes up the financial lives of Africa's 400 million informal economy workers.
