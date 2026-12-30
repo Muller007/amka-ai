@@ -13,6 +13,8 @@ export async function POST(request: NextRequest) {
   const c = configured();
   if (!c)
     return failure(503, "setup_required", "Secure identity is not configured.");
+  if (c.profile === "supabase")
+    return failure(404, "not_found", "Resource not found.");
   if (!sameOrigin(request.headers.get("origin"), c))
     return failure(403, "forbidden", "Origin not permitted.");
   try {

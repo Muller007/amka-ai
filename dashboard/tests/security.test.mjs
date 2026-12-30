@@ -179,3 +179,85 @@ test("financial display stays exact and never converts empty activity into zero"
   assert.equal(safeWhatsApp("https://evil.example"), null);
   assert.equal(safeHttps("javascript:alert(1)"), null);
 });
+
+test("Supabase profile has a dedicated HTTPS issuer and rejects administrative keys", async () => {
+  const { supabasePassword, supabaseLogout } =
+    await import("../src/server/supabase.ts");
+  const issuer = "https://syntheticproject.supabase.co/auth/v1";
+  const supa = {
+    NODE_ENV: "production",
+    AMKA_WEB_AUTH_PROFILE: "supabase",
+    AMKA_WEB_ORIGIN: env.AMKA_WEB_ORIGIN,
+    AMKA_WEB_API_ORIGIN: env.AMKA_WEB_API_ORIGIN,
+    AMKA_WEB_SESSION_KEY: env.AMKA_WEB_SESSION_KEY,
+    AMKA_WEB_SUPABASE_ISSUER: issuer,
+    AMKA_WEB_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_synthetic-only-test",
+  };
+  const cfg = readConfig(supa);
+  assert.equal(cfg.audience, "authenticated");
+  assert.equal(cfg.profile, "supabase");
+  assert.throws(() =>
+    readConfig({
+      ...supa,
+      AMKA_WEB_SUPABASE_PUBLISHABLE_KEY: "sb_secret_never-use",
+    }),
+  );
+  assert.throws(() =>
+    readConfig({
+      ...supa,
+      AMKA_WEB_SUPABASE_ISSUER: "https://evil.example.test/auth/v1",
+    }),
+  );
+  assert.throws(() =>
+    readConfig({ ...supa, AMKA_WEB_SUPABASE_ISSUER: issuer + "/" }),
+  );
+  const original = globalThis.fetch;
+  let returned = {
+    access_token: "synthetic-jwt",
+    token_type: "bearer",
+    expires_in: 900,
+    refresh_token: "discarded",
+    user: { email_confirmed_at: new Date().toISOString() },
+  };
+  try {
+    globalThis.fetch = async (url, options) => {
+      assert.equal(options.redirect, "error");
+      assert.equal(options.cache, "no-store");
+      assert.equal(
+        options.headers.apikey,
+        supa.AMKA_WEB_SUPABASE_PUBLISHABLE_KEY,
+      );
+      if (url.endsWith("/logout?scope=local")) {
+        assert.equal(options.headers.Authorization, "Bearer synthetic-jwt");
+        return new Response(null, { status: 204 });
+      }
+      assert.equal(url, issuer + "/token?grant_type=password");
+      assert.deepEqual(JSON.parse(options.body), {
+        email: "test@example.test",
+        password: "synthetic-only",
+      });
+      return Response.json(returned);
+    };
+    const result = await supabasePassword(
+      cfg,
+      "test@example.test",
+      "synthetic-only",
+    );
+    assert.deepEqual(result, {
+      status: 200,
+      token: { accessToken: "synthetic-jwt", expiresIn: 900 },
+    });
+    assert.ok(!JSON.stringify(result).includes("discarded"));
+    await supabaseLogout(cfg, "synthetic-jwt");
+    returned = { ...returned, expires_in: 3600 };
+    await assert.rejects(
+      supabasePassword(cfg, "test@example.test", "synthetic-only"),
+    );
+    returned = { ...returned, expires_in: 900, user: {} };
+    await assert.rejects(
+      supabasePassword(cfg, "test@example.test", "synthetic-only"),
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
+});

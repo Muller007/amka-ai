@@ -8,6 +8,7 @@ import {
 } from "@/server/config";
 import { openSession } from "@/server/seal";
 import { backend, failure, noStore } from "@/server/http";
+import { supabaseLogout } from "@/server/supabase";
 import { providerLogoutUrl } from "@/server/oidc";
 
 export async function POST(request: NextRequest) {
@@ -33,14 +34,19 @@ export async function POST(request: NextRequest) {
         !(result.status === 403 && code === "enrollment_required")
       )
         throw new Error("Revocation unverified.");
-      url = await providerLogoutUrl(c);
+      if (c.profile === "supabase")
+        await supabaseLogout(c, session.accessToken);
+      else url = await providerLogoutUrl(c);
     } catch {
       url = c.origin + "/?notice=logout-unverified";
     }
   } else {
     // Expired local token cannot authorize revocation. Provider sign-out can still be attempted.
     try {
-      url = await providerLogoutUrl(c);
+      url =
+        c.profile === "supabase"
+          ? c.origin + "/?notice=provider-logout-unavailable"
+          : await providerLogoutUrl(c);
     } catch {
       url = c.origin + "/?notice=provider-logout-unavailable";
     }

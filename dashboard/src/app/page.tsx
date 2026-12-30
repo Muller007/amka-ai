@@ -3,6 +3,7 @@ import { configured, sessionCookie } from "@/server/config";
 import { openSession } from "@/server/seal";
 import { AuthAction, Brand } from "@/components/common";
 import Dashboard from "@/components/dashboard";
+import SupabaseSignIn from "@/components/supabase-sign-in";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -15,7 +16,15 @@ import {
 
 export const dynamic = "force-dynamic";
 
-function LoginPage({ ready, notice }: { ready: boolean; notice?: string }) {
+function LoginPage({
+  ready,
+  notice,
+  supabase,
+}: {
+  ready: boolean;
+  notice?: string;
+  supabase?: boolean;
+}) {
   const warnings: Record<string, string> = {
     "login-failed": "We couldn’t complete sign-in. Please try again.",
     "session-expired": "Your secure session expired. Sign in again.",
@@ -56,7 +65,11 @@ function LoginPage({ ready, notice }: { ready: boolean; notice?: string }) {
               </span>
             </div>
           )}
-          <AuthAction kind="start" disabled={!ready} />
+          {supabase ? (
+            <SupabaseSignIn />
+          ) : (
+            <AuthAction kind="start" disabled={!ready} />
+          )}
           <div className="login-security">
             <ShieldCheck size={18} /> Secure sign-in through your approved
             identity provider.
@@ -136,6 +149,12 @@ export default async function Home({
       )
     : null;
   if (!session)
-    return <LoginPage ready={!!config} notice={(await searchParams).notice} />;
+    return (
+      <LoginPage
+        ready={!!config}
+        supabase={config?.profile === "supabase"}
+        notice={(await searchParams).notice}
+      />
+    );
   return <Dashboard expiresAt={session.expiresAt} />;
 }

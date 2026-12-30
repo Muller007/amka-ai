@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+from uuid import UUID
 
 import jwt
 
@@ -45,6 +46,7 @@ class AuthSettings:
     algorithm: str = "RS256"
     session_claim: str = "sid"
     max_token_seconds: int = 900
+    profile: str = "oidc"
 
     def __post_init__(self):
         _https(self.issuer)
@@ -55,8 +57,20 @@ class AuthSettings:
             or self.algorithm not in ("RS256", "ES256")
             or self.session_claim not in ("sid", "session_id")
             or not 60 <= self.max_token_seconds <= 900
+            or self.profile not in ("oidc", "supabase")
         ):
             raise ValueError("Invalid AMKA identity configuration.")
+        if self.profile == "supabase":
+            issuer = urlsplit(self.issuer)
+            if (
+                not issuer.hostname.endswith(".supabase.co")
+                or issuer.path != "/auth/v1"
+                or issuer.port not in (None, 443)
+                or self.jwks_url != self.issuer + "/.well-known/jwks.json"
+                or self.audience != "authenticated"
+                or self.session_claim != "session_id"
+            ):
+                raise ValueError("Invalid dedicated Supabase identity profile.")
 
     @classmethod
     def from_environment(cls):
@@ -71,6 +85,7 @@ class AuthSettings:
             *values,
             algorithm=os.getenv("AMKA_AUTH_ALGORITHM", "RS256"),
             session_claim=os.getenv("AMKA_AUTH_SESSION_CLAIM", "sid"),
+            profile=os.getenv("AMKA_AUTH_PROFILE", "oidc"),
         )
 
 
@@ -138,7 +153,12 @@ class TokenVerifier:
             kid = header.get("kid")
             if (
                 header.get("alg") != s.algorithm
-                or header.get("typ", "").lower() not in ("at+jwt", "application/at+jwt")
+                or header.get("typ", "").lower()
+                not in (
+                    ("jwt",)
+                    if s.profile == "supabase"
+                    else ("at+jwt", "application/at+jwt")
+                )
                 or not isinstance(kid, str)
                 or not 1 <= len(kid) <= 128
                 or any(k in header for k in ("jku", "x5u", "jwk", "crit"))
@@ -186,6 +206,19 @@ class TokenVerifier:
                 and v == v.strip()
                 and all(c.isprintable() for c in v)
                 for v in (subject, session_ref)
+            ):
+                raise InvalidToken()
+            # Only first-party, non-anonymous Supabase access sessions.
+            if s.profile == "supabase" and (
+                claims["aud"] != "authenticated"
+                or claims.get("role") != "authenticated"
+                or claims.get("is_anonymous") is not False
+                or claims.get("aal") not in ("aal1", "aal2")
+                or "client_id" in claims
+                or str(UUID(subject)) != subject
+                or str(UUID(session_ref)) != session_ref
+                or UUID(subject).int == 0
+                or UUID(session_ref).int == 0
             ):
                 raise InvalidToken()
             return Principal(s.issuer, subject, session_ref)

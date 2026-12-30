@@ -1,4 +1,6 @@
 export type WebConfig = {
+  profile?: "oidc" | "supabase";
+  supabaseKey?: string;
   origin: string;
   apiOrigin: string;
   issuer: string;
@@ -36,6 +38,45 @@ function urlSetting(
 export function readConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): WebConfig | null {
+  const profile = env.AMKA_WEB_AUTH_PROFILE ?? "oidc";
+  if (profile === "supabase") {
+    const origin = env.AMKA_WEB_ORIGIN,
+      apiOrigin = env.AMKA_WEB_API_ORIGIN;
+    const rawIssuer = env.AMKA_WEB_SUPABASE_ISSUER,
+      publishable = env.AMKA_WEB_SUPABASE_PUBLISHABLE_KEY;
+    const key = env.AMKA_WEB_SESSION_KEY;
+    if (!origin || !apiOrigin || !rawIssuer || !publishable || !key)
+      throw new Error("Incomplete Supabase dashboard configuration.");
+    const allowHttp = env.NODE_ENV !== "production";
+    const app = urlSetting(origin, true, allowHttp),
+      api = urlSetting(apiOrigin, true, allowHttp);
+    const issuer = urlSetting(rawIssuer, false, false);
+    if (
+      !/^[a-z0-9]+\.supabase\.co$/.test(issuer.hostname) ||
+      issuer.pathname !== "/auth/v1" ||
+      issuer.port ||
+      issuer.href !== rawIssuer ||
+      !/^sb_publishable_[A-Za-z0-9_-]{15,200}$/.test(publishable) ||
+      !/^[A-Za-z0-9_-]{43}$/.test(key) ||
+      Buffer.from(key, "base64url").toString("base64url") !== key
+    )
+      throw new Error("Invalid Supabase dashboard security configuration.");
+    return {
+      profile,
+      origin: app.origin,
+      apiOrigin: api.origin,
+      issuer: issuer.href,
+      clientId: issuer.hostname,
+      clientSecret: "",
+      audience: "authenticated",
+      audienceParameter: "resource",
+      key: new Uint8Array(Buffer.from(key, "base64url")),
+      secure: app.protocol === "https:",
+      providerLogout: true,
+      supabaseKey: publishable,
+    };
+  }
+  if (profile !== "oidc") throw new Error("Unsupported identity profile.");
   const required = [
     "ORIGIN",
     "API_ORIGIN",

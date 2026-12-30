@@ -119,3 +119,57 @@ def test_privacy_policy_and_explicit_acknowledgement():
     for value in (False, 1, "true"):
         with pytest.raises(ValueError):
             AcknowledgeInput(notice_version="1", acknowledged=value)
+
+
+def test_supabase_explicit_access_profile():
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    issuer = "https://syntheticproject.supabase.co/auth/v1"
+    settings = AuthSettings(
+        issuer,
+        "authenticated",
+        issuer + "/.well-known/jwks.json",
+        algorithm="ES256",
+        session_claim="session_id",
+        profile="supabase",
+    )
+    private = ec.generate_private_key(ec.SECP256R1())
+    public = jwt.algorithms.ECAlgorithm.to_jwk(private.public_key(), as_dict=True)
+    public.update(kid="synthetic", alg="ES256", use="sig")
+    verifier = TokenVerifier(settings, lambda: [public])
+    now = int(datetime.now(UTC).timestamp())
+    base = {
+        "iss": issuer,
+        "aud": "authenticated",
+        "sub": str(uuid4()),
+        "iat": now,
+        "exp": now + 600,
+        "session_id": str(uuid4()),
+        "role": "authenticated",
+        "is_anonymous": False,
+        "aal": "aal1",
+    }
+
+    def sign(claims):
+        return jwt.encode(
+            claims,
+            private,
+            algorithm="ES256",
+            headers={"typ": "JWT", "kid": "synthetic"},
+        )
+
+    assert verifier.verify(sign(base)).subject == base["sub"]
+    for alteration in [
+        {"aud": ["authenticated", "other"]},
+        {"role": "service_role"},
+        {"is_anonymous": True},
+        {"is_anonymous": None},
+        {"sub": "not-a-uuid"},
+        {"session_id": None},
+        {"aal": "unknown"},
+        {"client_id": "another-app"},
+        {"iss": "https://different.supabase.co/auth/v1"},
+        {"exp": now + 3600},
+    ]:
+        with pytest.raises(InvalidToken):
+            verifier.verify(sign(base | alteration))
