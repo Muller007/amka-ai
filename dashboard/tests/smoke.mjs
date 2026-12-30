@@ -47,6 +47,8 @@ const tomorrow = new Date(today + "T12:00:00Z");
 tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
 const next = tomorrow.toISOString().slice(0, 10),
   start = today.slice(0, 8) + "01";
+let exportJob = null;
+const csvFixture = "amount\r\n1250.7500\r\n";
 const owner = {
   id: "11111111-1111-4111-8111-111111111111",
   display_name: "Lerato Market",
@@ -259,6 +261,49 @@ try {
       if (business) {
         if (business === viewer && req.method !== "GET")
           return fail(res, 403, "forbidden");
+        if (path.includes("/exports")) {
+          if (business !== owner) return fail(res, 403, "forbidden");
+          if (path.endsWith("/exports") && req.method === "POST") {
+            assert.match(req.headers["idempotency-key"], /^[0-9a-f-]{36}$/);
+            const input = JSON.parse(await read(req));
+            exportJob = {
+              id: randomUUID(),
+              ...input,
+              state: "ready",
+              created_at: new Date().toISOString(),
+              generated_at: new Date().toISOString(),
+              expires_at: new Date(Date.now() + 3600000).toISOString(),
+              failure_code: null,
+            };
+            return json(res, 202, {
+              ...exportJob,
+              state: "pending",
+              generated_at: null,
+            });
+          }
+          if (path.endsWith("/exports") && req.method === "GET")
+            return json(res, 200, exportJob ? [exportJob] : []);
+          if (
+            exportJob &&
+            path.endsWith("/" + exportJob.id + "/download") &&
+            req.method === "POST"
+          ) {
+            res.writeHead(200, {
+              "Content-Type": "text/csv",
+              "Content-Disposition": "attachment; filename=untrusted.csv",
+            });
+            return res.end(csvFixture);
+          }
+          if (
+            exportJob &&
+            path.endsWith("/" + exportJob.id + "/cancel") &&
+            req.method === "POST"
+          ) {
+            exportJob.state = "cancelled";
+            return json(res, 200, exportJob);
+          }
+          return fail(res, 404, "not_found");
+        }
         const rows = business === owner ? records : [];
         if (path.endsWith("/reports/overview")) {
           const income = rows.reduce(
@@ -467,6 +512,34 @@ try {
     403,
   );
   await page.screenshot({ path: "test-results/desktop.png", fullPage: true });
+  await page.getByRole("button", { name: "Financial exports" }).click();
+  await wait(page.getByText("No export requests"));
+  await page.getByRole("button", { name: "Request CSV" }).click();
+  await wait(page.getByRole("button", { name: "Download CSV" }));
+  const downloadPath =
+    appOrigin +
+    `/api/amka/businesses/${owner.id}/exports/${exportJob.id}/download`;
+  assert.equal((await ctx.request.get(downloadPath)).status(), 404);
+  assert.equal(
+    (
+      await ctx.request.post(downloadPath, {
+        headers: { Origin: "https://wrong.example.test" },
+      })
+    ).status(),
+    403,
+  );
+  const [downloaded] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download CSV" }).click(),
+  ]);
+  assert.equal(
+    downloaded.suggestedFilename(),
+    `amka-report-${exportJob.id}.csv`,
+  );
+  assert.equal(await readFile(await downloaded.path(), "utf8"), csvFixture);
+  await wait(page.getByText("Download started.", { exact: false }));
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await wait(page.getByText("cancelled", { exact: true }));
   await page.getByLabel("Select business").selectOption(viewer.id);
   await wait(page.getByRole("heading", { name: viewer.display_name }));
   await wait(page.getByText("No recorded activity yet"));
@@ -479,6 +552,10 @@ try {
     0,
   );
   assert.equal(await page.getByText("Morning sales").count(), 0);
+  assert.equal(
+    await page.getByRole("button", { name: "Financial exports" }).count(),
+    0,
+  );
   assert.equal(
     (
       await ctx.request.post(
@@ -546,7 +623,7 @@ try {
   assert.equal(revoked.size, 1);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS: production HTTPS login, invalid state, secure session, tenant/role boundaries, explicit confirmation, reconciliation, privacy controls, responsive UI and server revocation.",
+    "PASS: production HTTPS login, invalid state, secure session, tenant/role boundaries, explicit confirmation, reconciliation, private CSV download and cancellation, privacy controls, responsive UI and server revocation.",
   );
 } finally {
   if (browser) await browser.close();

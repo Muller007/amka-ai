@@ -5,6 +5,7 @@ import {
   LayoutDashboard,
   List,
   ClipboardCheck,
+  FileDown,
   Settings,
   Plus,
   Building2,
@@ -32,13 +33,15 @@ import {
 import OverviewPage from "./overview";
 import TransactionsPage from "./transactions";
 import DraftsPage from "./drafts";
+import ExportsPage from "./exports";
 import SettingsPage, { RevocationSettings } from "./settings";
 
-type Nav = "overview" | "transactions" | "reviews" | "settings";
+type Nav = "overview" | "transactions" | "reviews" | "exports" | "settings";
 const NAV = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
   { id: "transactions", label: "Transactions", icon: List },
   { id: "reviews", label: "Pending reviews", icon: ClipboardCheck },
+  { id: "exports", label: "Financial exports", icon: FileDown },
   { id: "settings", label: "Settings", icon: Settings },
 ] as const;
 
@@ -420,7 +423,11 @@ export default function Dashboard({ expiresAt }: { expiresAt: number }) {
         </div>
         <div className="nav-section">WORKSPACE</div>
         <nav aria-label="Main navigation">
-          {NAV.filter((n) => n.id !== "reviews" || canWrite).map((n) => (
+          {NAV.filter(
+            (n) =>
+              (n.id !== "reviews" || canWrite) &&
+              (n.id !== "exports" || selected.role === "owner"),
+          ).map((n) => (
             <button
               key={n.id}
               className={`nav-item ${page === n.id ? "active" : ""}`}
@@ -525,6 +532,9 @@ export default function Dashboard({ expiresAt }: { expiresAt: number }) {
             />
           )}
           {page === "reviews" && canWrite && <DraftsPage business={selected} />}
+          {page === "exports" && selected.role === "owner" && (
+            <ExportsPage business={selected} />
+          )}
           {page === "settings" && (
             <SettingsPage
               user={user}

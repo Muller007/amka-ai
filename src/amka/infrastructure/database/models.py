@@ -649,3 +649,67 @@ class AIExtractionAttempt(Base):
         Index("ix_ai_attempt_user_created", "user_id", "created_at"),
         Index("ix_ai_attempt_created", "created_at"),
     )
+
+
+class ReportExport(Base):
+    __tablename__ = "amka_report_exports"
+    id: Mapped[UUID] = identifier()
+    business_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_businesses.id"), nullable=False
+    )
+    requester_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_users.id"), nullable=False
+    )
+    request_key: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    membership_generation: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    notice_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_consent_records.id"), nullable=False
+    )
+    start: Mapped[date] = mapped_column("period_start", Date, nullable=False)
+    end: Mapped[date] = mapped_column("period_end", Date, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    payload: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
+    failure_code: Mapped[str | None] = mapped_column(String(24))
+    __table_args__ = (
+        UniqueConstraint(
+            "business_id", "requester_id", "request_key", name="uq_export_request"
+        ),
+        CheckConstraint(
+            "period_end > period_start AND period_end - period_start <= 366",
+            name="ck_export_period",
+        ),
+        CheckConstraint("expires_at > created_at", name="ck_export_expiry"),
+        CheckConstraint(
+            "state IN ('pending','ready','failed','cancelled','expired')",
+            name="ck_export_state",
+        ),
+        CheckConstraint(
+            "(state = 'ready' AND payload IS NOT NULL AND generated_at IS NOT NULL) OR "
+            "(state <> 'ready' AND payload IS NULL)",
+            name="ck_export_content",
+        ),
+        CheckConstraint(
+            "payload IS NULL OR octet_length(payload) <= 524316",
+            name="ck_export_payload_size",
+        ),
+        CheckConstraint(
+            "(state = 'failed' AND failure_code IS NOT NULL AND failure_code IN ('too_large','scope_changed')) OR "
+            "(state <> 'failed' AND failure_code IS NULL)",
+            name="ck_export_failure",
+        ),
+        Index("ix_export_requester_created", "requester_id", "created_at"),
+        Index("ix_export_state_expiry", "state", "expires_at"),
+        Index(
+            "ix_export_business_requester_created",
+            "business_id",
+            "requester_id",
+            "created_at",
+        ),
+    )

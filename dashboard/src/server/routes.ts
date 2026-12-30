@@ -8,6 +8,7 @@ type Route = {
   query?: string[];
   idempotency?: boolean;
   body?: boolean;
+  download?: boolean;
 };
 const route = (
   method: Route["method"],
@@ -29,6 +30,11 @@ const routes: Route[] = [
   route("GET", `businesses/${id}/reports/overview`, {
     query: ["period", "as_of"],
   }),
+  route("GET", `businesses/${id}/exports`),
+  route("POST", `businesses/${id}/exports`, { body: true, idempotency: true }),
+  route("GET", `businesses/${id}/exports/${id}`),
+  route("POST", `businesses/${id}/exports/${id}/cancel`),
+  route("POST", `businesses/${id}/exports/${id}/download`, { download: true }),
   route("GET", `businesses/${id}/summary`, { query: ["start", "end"] }),
   route("GET", `businesses/${id}/transactions`, {
     query: ["start", "end", "limit", "offset"],
@@ -86,5 +92,6 @@ export function allowedRoute(
     query: safeQuery.toString(),
     body: !!found.body,
     idempotency: !!found.idempotency,
+    ...(found.download ? { download: true } : {}),
   };
 }

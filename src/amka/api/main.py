@@ -21,6 +21,7 @@ from starlette.requests import ClientDisconnect
 
 from amka.application.capture import AnswerInput, EditInput, ReviewInput
 from amka.application.contracts import AdjustmentInput, ProposalInput
+from amka.application.exports import ExportInput, ExportLimited, ExportUnavailable
 from amka.application.identity import (
     AI_PURPOSE,
     PURPOSE,
@@ -58,6 +59,7 @@ from amka.infrastructure.auth.tokens import (
     TokenVerifier,
 )
 from amka.infrastructure.database.capture import PostgresCapture
+from amka.infrastructure.database.exports import ExportSettings, PostgresExports
 from amka.infrastructure.database.identity import PostgresIdentity
 from amka.infrastructure.database.ledger import PostgresLedger
 from amka.infrastructure.database.messaging import PostgresMessaging
@@ -69,7 +71,7 @@ from amka.infrastructure.messaging.twilio import (
     TwilioSettings,
 )
 
-REVISION = "0005_amka_replies_reports"
+REVISION = "0006_amka_exports"
 logger = logging.getLogger("amka.requests")
 ActorResolver = Callable[[Request], UUID | None]
 
@@ -167,6 +169,17 @@ class OverviewView(BaseModel):
     daily: list[DailyReportView]
 
 
+class ExportView(BaseModel):
+    id: UUID
+    state: Literal["pending", "ready", "failed", "cancelled", "expired"]
+    start: date
+    end: date
+    created_at: datetime
+    expires_at: datetime
+    generated_at: datetime | None
+    failure_code: Literal["too_large", "scope_changed"] | None
+
+
 class ReconciliationView(BaseModel):
     original: TransactionView
     effective: TransactionView | None
@@ -183,6 +196,7 @@ def create_app(
     verifier: TokenVerifier | None = None,
     privacy_policy: PrivacyPolicy | None = None,
     twilio_gateway: TwilioGateway | None = None,
+    export_settings: ExportSettings | None = None,
 ):
     # A trusted test-only actor resolver may be injected by Python callers, never via HTTP/env.
     # Deployed API accepts only the verified external access-token adapter.
@@ -216,6 +230,13 @@ def create_app(
     capture = (
         PostgresCapture(sessions, messaging, clock=clock)
         if messaging is not None
+        else None
+    )
+    if export_settings is None:
+        export_settings = ExportSettings.from_environment()
+    exports = (
+        PostgresExports(sessions, privacy_policy, export_settings, clock=clock)
+        if identity is not None
         else None
     )
     app = FastAPI(
@@ -315,6 +336,26 @@ def create_app(
         return error(
             request, 422, "invalid_request", "Request does not match the contract."
         )
+
+    @app.exception_handler(ExportUnavailable)
+    async def export_unavailable(request, exc):
+        return error(
+            request,
+            503,
+            "exports_unavailable",
+            "Private exports are not available in this deployment.",
+        )
+
+    @app.exception_handler(ExportLimited)
+    async def export_limited(request, exc):
+        response = error(
+            request,
+            429,
+            "export_limit",
+            "Export queue limit reached. Wait or cancel a pending export.",
+        )
+        response.headers["Retry-After"] = "60"
+        return response
 
     @app.exception_handler(MessagingUnavailable)
     @app.exception_handler(KeyServiceUnavailable)
@@ -787,6 +828,78 @@ def create_app(
         as_of: date | None = None,
     ):
         return ledger.overview(actor, business_id, period, as_of)
+
+    def export_actor(request: Request):
+        # Deliberately excludes the legacy/test-only delegated actor adapter.
+        principal = require_principal(request)
+        if exports is None:
+            raise ExportUnavailable()
+        exports.require_enabled()
+        return identity.resolve(principal, request.state.correlation_id).user_id
+
+    @app.post(
+        "/api/v1/businesses/{business_id}/exports",
+        response_model=ExportView,
+        status_code=202,
+    )
+    def request_export(
+        business_id: UUID,
+        command: ExportInput,
+        request: Request,
+        actor: Annotated[UUID, Depends(export_actor)],
+        key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    ):
+        return exports.create(
+            actor, business_id, command, key, request.state.correlation_id
+        )
+
+    @app.get(
+        "/api/v1/businesses/{business_id}/exports", response_model=list[ExportView]
+    )
+    def list_exports(business_id: UUID, actor: Annotated[UUID, Depends(export_actor)]):
+        return exports.list(actor, business_id)
+
+    @app.get(
+        "/api/v1/businesses/{business_id}/exports/{job_id}", response_model=ExportView
+    )
+    def export_status(
+        business_id: UUID, job_id: UUID, actor: Annotated[UUID, Depends(export_actor)]
+    ):
+        return exports.status(actor, business_id, job_id)
+
+    @app.post(
+        "/api/v1/businesses/{business_id}/exports/{job_id}/cancel",
+        response_model=ExportView,
+    )
+    def cancel_export(
+        business_id: UUID,
+        job_id: UUID,
+        request: Request,
+        actor: Annotated[UUID, Depends(export_actor)],
+    ):
+        return exports.cancel(actor, business_id, job_id, request.state.correlation_id)
+
+    @app.post(
+        "/api/v1/businesses/{business_id}/exports/{job_id}/download",
+        response_class=Response,
+    )
+    def download_export(
+        business_id: UUID,
+        job_id: UUID,
+        request: Request,
+        actor: Annotated[UUID, Depends(export_actor)],
+    ):
+        data = exports.download(
+            actor, business_id, job_id, request.state.correlation_id
+        )
+        return Response(
+            data,
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": f'attachment; filename="amka-report-{job_id}.csv"',
+                "Cache-Control": "private, no-store",
+            },
+        )
 
     @app.get(
         "/api/v1/transactions/{transaction_id}/reconciliation",
