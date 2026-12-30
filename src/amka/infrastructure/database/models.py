@@ -132,6 +132,20 @@ class ConsentRecord(Base):
     notice_version: Mapped[str] = mapped_column(String(40), nullable=False)
     captured_at: Mapped[datetime] = timestamp()
     withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        Index(
+            "uq_active_consent_version",
+            "user_id",
+            "purpose",
+            "notice_version",
+            unique=True,
+            postgresql_where=withdrawn_at.is_(None),
+        ),
+        CheckConstraint(
+            "withdrawn_at IS NULL OR withdrawn_at >= captured_at",
+            name="ck_consent_withdrawal",
+        ),
+    )
 
 
 class Proposal(Base):
@@ -293,4 +307,89 @@ class OutboxEvent(Base):
             name="ck_outbox_state",
         ),
         Index("ix_outbox_available", "state", "available_at"),
+    )
+
+
+class AuthIdentity(Base):
+    __tablename__ = "amka_auth_identities"
+    id: Mapped[UUID] = identifier()
+    issuer: Mapped[str] = mapped_column(String(512), nullable=False)
+    subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("amka_users.id"), nullable=False)
+    linked_at: Mapped[datetime] = timestamp()
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        UniqueConstraint("issuer", "subject", name="uq_auth_issuer_subject"),
+        Index("ix_auth_identity_user", "user_id"),
+    )
+
+
+class AuthSession(Base):
+    __tablename__ = "amka_auth_sessions"
+    id: Mapped[UUID] = identifier()
+    identity_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_auth_identities.id"), nullable=False
+    )
+    session_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = timestamp()
+    last_seen_at: Mapped[datetime] = timestamp()
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        UniqueConstraint(
+            "identity_id", "session_hash", name="uq_auth_session_reference"
+        ),
+    )
+
+
+class IdentityAuditEvent(Base):
+    __tablename__ = "amka_identity_audit_events"
+    id: Mapped[UUID] = identifier()
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("amka_users.id"), nullable=False)
+    action: Mapped[str] = mapped_column(String(48), nullable=False)
+    resource_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    correlation_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    recorded_at: Mapped[datetime] = timestamp()
+    __table_args__ = (
+        Index("ix_identity_audit_user_recorded", "user_id", "recorded_at"),
+    )
+
+
+class BusinessCreation(Base):
+    __tablename__ = "amka_business_creations"
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("amka_users.id"), primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    business_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_businesses.id"), unique=True, nullable=False
+    )
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class BusinessInvitation(Base):
+    __tablename__ = "amka_business_invitations"
+    id: Mapped[UUID] = identifier()
+    business_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_businesses.id"), nullable=False
+    )
+    created_by: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_users.id"), nullable=False
+    )
+    recipient_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_users.id"), nullable=False
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = timestamp()
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    redeemed_by: Mapped[UUID | None] = mapped_column(ForeignKey("amka_users.id"))
+    redeemed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint("role IN ('editor','viewer')", name="ck_invitation_role"),
+        CheckConstraint(
+            "(redeemed_at IS NULL) = (redeemed_by IS NULL)",
+            name="ck_invitation_redemption",
+        ),
+        Index("ix_invitation_business", "business_id", "created_at"),
     )

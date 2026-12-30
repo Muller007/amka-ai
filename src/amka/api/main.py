@@ -17,18 +17,38 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from amka.application.contracts import AdjustmentInput, ProposalInput
+from amka.application.identity import (
+    PURPOSE,
+    WHATSAPP_PURPOSE,
+    AcknowledgeInput,
+    AuthenticationRequired,
+    BusinessInput,
+    ConsentRequired,
+    EnrollmentClosed,
+    EnrollmentInput,
+    EnrollmentRequired,
+    InviteInput,
+    MemberRoleInput,
+    PrivacyPolicy,
+    RedeemInput,
+    WhatsAppConsentInput,
+)
 from amka.application.ports import Conflict, Forbidden, NotFound
 from amka.domain.ledger import DomainError
+from amka.infrastructure.auth.tokens import (
+    AuthSettings,
+    InvalidToken,
+    KeyServiceUnavailable,
+    Principal,
+    TokenVerifier,
+)
+from amka.infrastructure.database.identity import PostgresIdentity
 from amka.infrastructure.database.ledger import PostgresLedger
 from amka.infrastructure.database.session import make_sessions
 
-REVISION = "0001_amka_core"
+REVISION = "0002_amka_identity"
 logger = logging.getLogger("amka.requests")
 ActorResolver = Callable[[Request], UUID | None]
-
-
-class ActorRequired(Exception):
-    pass
 
 
 class ServiceUnavailable(Exception):
@@ -107,10 +127,24 @@ class SummaryView(BaseModel):
 
 
 def create_app(
-    sessions=None, actor_resolver: ActorResolver | None = None, *, clock=None
+    sessions=None,
+    actor_resolver: ActorResolver | None = None,
+    *,
+    clock=None,
+    verifier: TokenVerifier | None = None,
+    privacy_policy: PrivacyPolicy | None = None,
 ):
-    # No default authentication mechanism; a trusted identity adapter must be supplied.
-    # Never read a browser-controlled user ID/header as an authenticated actor.
+    # A trusted test-only actor resolver may be injected by Python callers, never via HTTP/env.
+    # Deployed API accepts only the verified external access-token adapter.
+    if actor_resolver is None and verifier is None:
+        settings = AuthSettings.from_environment()
+        if settings is not None:
+            verifier = TokenVerifier(settings)
+    if actor_resolver is not None and verifier is not None:
+        raise ValueError("Choose exactly one actor adapter.")
+    if privacy_policy is None and actor_resolver is None:
+        privacy_policy = PrivacyPolicy.from_environment()
+    identity = None
     if sessions is None and os.environ.get("AMKA_DATABASE_URL"):
         sessions = make_sessions()
     ledger = (
@@ -118,6 +152,8 @@ def create_app(
         if sessions is not None
         else None
     )
+    if sessions is not None and verifier is not None and privacy_policy is not None:
+        identity = PostgresIdentity(sessions, privacy_policy, clock=clock)
     app = FastAPI(
         title="AMKA 2.0",
         version="2.0.0-dev",
@@ -163,10 +199,34 @@ def create_app(
             },
         )
 
-    @app.exception_handler(ActorRequired)
+    @app.exception_handler(AuthenticationRequired)
+    @app.exception_handler(InvalidToken)
     async def auth_error(request, exc):
-        return error(
+        response = error(
             request, 401, "authentication_required", "Authentication is required."
+        )
+        response.headers["WWW-Authenticate"] = "Bearer"
+        return response
+
+    @app.exception_handler(EnrollmentRequired)
+    async def enrollment_required(request, exc):
+        return error(
+            request, 403, "enrollment_required", "Complete AMKA enrollment first."
+        )
+
+    @app.exception_handler(ConsentRequired)
+    async def consent_required(request, exc):
+        return error(
+            request,
+            403,
+            "notice_required",
+            "Review and acknowledge the current privacy notice.",
+        )
+
+    @app.exception_handler(EnrollmentClosed)
+    async def enrollment_closed(request, exc):
+        return error(
+            request, 403, "enrollment_closed", "AMKA enrollment is not currently open."
         )
 
     @app.exception_handler(NotFound)
@@ -175,7 +235,7 @@ def create_app(
 
     @app.exception_handler(Forbidden)
     async def forbidden(request, exc):
-        return error(request, 403, "forbidden", "Write access is not permitted.")
+        return error(request, 403, "forbidden", "Access is not permitted.")
 
     @app.exception_handler(Conflict)
     async def conflict(request, exc):
@@ -192,6 +252,7 @@ def create_app(
             request, 422, "invalid_request", "Request does not match the contract."
         )
 
+    @app.exception_handler(KeyServiceUnavailable)
     @app.exception_handler(ServiceUnavailable)
     @app.exception_handler(SQLAlchemyError)
     async def unavailable(request, exc):
@@ -207,13 +268,170 @@ def create_app(
         )
         return error(request, 503, "unavailable", "Service temporarily unavailable.")
 
+    def require_principal(request: Request) -> Principal:
+        headers = request.headers.getlist("authorization")
+        if len(headers) != 1 or verifier is None:
+            raise AuthenticationRequired()
+        scheme, _, token = headers[0].partition(" ")
+        if scheme.lower() != "bearer" or not token or any(c.isspace() for c in token):
+            raise AuthenticationRequired()
+        principal = verifier.verify(token)
+        if identity is None:
+            raise ServiceUnavailable()
+        return principal
+
     def require_actor(request: Request) -> UUID:
+        if verifier is not None:
+            principal = require_principal(request)
+            return identity.resolve(principal, request.state.correlation_id).user_id
         result = actor_resolver(request) if actor_resolver else None
         if not isinstance(result, UUID):
-            raise ActorRequired()
+            raise AuthenticationRequired()
         if ledger is None:
             raise ServiceUnavailable()
         return result
+
+    def identity_actor(request: Request) -> UUID:
+        principal = require_principal(request)
+        return identity.resolve(principal, request.state.correlation_id).user_id
+
+    @app.get("/api/v1/privacy/notice")
+    def notice():
+        if privacy_policy is None:
+            raise ServiceUnavailable()
+        return {
+            "purpose": PURPOSE,
+            "notice_version": privacy_policy.version,
+            "notice_url": privacy_policy.notice_url,
+            "enrollment_enabled": privacy_policy.enrollment_enabled,
+            "optional_whatsapp_purpose": WHATSAPP_PURPOSE,
+            "whatsapp_opt_in_enabled": privacy_policy.whatsapp_opt_in_enabled,
+        }
+
+    @app.post("/api/v1/onboarding")
+    def onboarding(
+        command: EnrollmentInput,
+        request: Request,
+        principal: Annotated[Principal, Depends(require_principal)],
+    ):
+        return identity.enroll(principal, command, request.state.correlation_id)
+
+    @app.get("/api/v1/me/consents")
+    def consents(
+        request: Request, principal: Annotated[Principal, Depends(require_principal)]
+    ):
+        return identity.consents(principal, request.state.correlation_id)
+
+    @app.post("/api/v1/me/consents")
+    def acknowledge(
+        command: AcknowledgeInput,
+        request: Request,
+        principal: Annotated[Principal, Depends(require_principal)],
+    ):
+        return identity.acknowledge(principal, command, request.state.correlation_id)
+
+    @app.post("/api/v1/me/consents/whatsapp")
+    def whatsapp_consent(
+        command: WhatsAppConsentInput,
+        request: Request,
+        principal: Annotated[Principal, Depends(require_principal)],
+    ):
+        return identity.grant_whatsapp_consent(
+            principal, command, request.state.correlation_id
+        )
+
+    @app.post("/api/v1/me/consents/{record_id}/withdraw")
+    def withdraw(
+        record_id: UUID,
+        request: Request,
+        principal: Annotated[Principal, Depends(require_principal)],
+    ):
+        return identity.withdraw(principal, record_id, request.state.correlation_id)
+
+    @app.post("/api/v1/me/logout")
+    def logout(
+        request: Request, principal: Annotated[Principal, Depends(require_principal)]
+    ):
+        return identity.logout(principal, request.state.correlation_id)
+
+    @app.post("/api/v1/businesses", response_model=BusinessView)
+    def create_business(
+        command: BusinessInput,
+        request: Request,
+        actor: Annotated[UUID, Depends(identity_actor)],
+        key: Annotated[UUID, Header(alias="Idempotency-Key")],
+    ):
+        return identity.create_business(
+            actor, command, key, request.state.correlation_id
+        )
+
+    @app.put("/api/v1/businesses/{business_id}", response_model=BusinessView)
+    def update_business(
+        business_id: UUID,
+        command: BusinessInput,
+        request: Request,
+        actor: Annotated[UUID, Depends(identity_actor)],
+    ):
+        return identity.update_business(
+            actor, business_id, command, request.state.correlation_id
+        )
+
+    @app.get("/api/v1/businesses/{business_id}/members")
+    def members(business_id: UUID, actor: Annotated[UUID, Depends(identity_actor)]):
+        return identity.members(actor, business_id)
+
+    @app.post("/api/v1/businesses/{business_id}/invitations")
+    def invite(
+        business_id: UUID,
+        command: InviteInput,
+        request: Request,
+        actor: Annotated[UUID, Depends(identity_actor)],
+    ):
+        return identity.invite(
+            actor, business_id, command, request.state.correlation_id
+        )
+
+    @app.post("/api/v1/invitations/redeem", response_model=BusinessView)
+    def redeem(
+        command: RedeemInput,
+        request: Request,
+        actor: Annotated[UUID, Depends(identity_actor)],
+    ):
+        return identity.redeem(actor, command, request.state.correlation_id)
+
+    @app.post("/api/v1/businesses/{business_id}/invitations/{invite_id}/revoke")
+    def revoke_invitation(
+        business_id: UUID,
+        invite_id: UUID,
+        request: Request,
+        actor: Annotated[UUID, Depends(identity_actor)],
+    ):
+        return identity.revoke_invitation(
+            actor, business_id, invite_id, request.state.correlation_id
+        )
+
+    @app.put("/api/v1/businesses/{business_id}/members/{member_id}/role")
+    def member_role(
+        business_id: UUID,
+        member_id: UUID,
+        command: MemberRoleInput,
+        request: Request,
+        actor: Annotated[UUID, Depends(identity_actor)],
+    ):
+        return identity.change_role(
+            actor, business_id, member_id, command, request.state.correlation_id
+        )
+
+    @app.post("/api/v1/businesses/{business_id}/members/{member_id}/disable")
+    def disable_member(
+        business_id: UUID,
+        member_id: UUID,
+        request: Request,
+        actor: Annotated[UUID, Depends(identity_actor)],
+    ):
+        return identity.disable_member(
+            actor, business_id, member_id, request.state.correlation_id
+        )
 
     @app.get("/health")
     def health():
@@ -221,7 +439,7 @@ def create_app(
 
     @app.get("/ready")
     def ready():
-        if ledger is None or actor_resolver is None:
+        if ledger is None or (actor_resolver is None and identity is None):
             return JSONResponse(status_code=503, content={"status": "not_ready"})
         try:
             with sessions.begin() as session:
