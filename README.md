@@ -4,12 +4,13 @@
 
 AMKA helps informal and micro-business owners record their financial activity and understand it. Its financial source of truth is a deterministic, confirmed ledger; AI may propose an interpretation but cannot commit an entry. This repository is AMKA's canonical home.
 
-## Current status: secure replies and financial reporting / pre-pilot
+## Current status: authenticated dashboard / pre-pilot
 
 The [AMKA 2.0 implementation baseline](docs/architecture/AMKA-2.0-implementation.md) follows the supplied Architecture Design Blueprint. [Accepted product principles](docs/architecture/decisions/ADR-0001-product-principles.md) and [foundation ADR](docs/architecture/decisions/ADR-0002-v2-foundation.md) explain the decisions and remaining gates.
 
 - **Implemented in the new core:** Python 3.12+ / FastAPI / PostgreSQL, reviewed Alembic schema, Decimal money, membership authorization, pending proposals, explicit confirmation, retries, append-only adjustments, deterministic reports and atomic audit/outbox records. Verified external access-token adapter, user enrollment, versioned service acknowledgement and optional WhatsApp consent, revocable sessions and recipient-bound business invitations. Signed Twilio webhook, possession-based linking, business/consent generation checks, durable encrypted inbox and lease/retry/expiry/maintenance controls. Local extraction, optional consent-gated structured AI adapter, version-bound review and clarification, atomic scoped confirmation and worker invocation. Reactive outbound replies using provider-verified original event and consent/role/context checks, durable delivery reservations and status polling, exact calendar reports and versioned reconciliation.
-- **Not implemented or deployed:** live managed identity provider and authenticated client UI, activated WhatsApp sender or verified live provider contract, actual model/provider and live outbound delivery validation, export/data subject jobs, Next.js authenticated dashboard, live database, performance and privacy/pilot sign-off.
+- **Not implemented or deployed:** live managed identity provider, activated WhatsApp sender or verified live provider contract, actual model/provider and live outbound delivery validation, export/data subject jobs, live dashboard hosting, live database, performance and privacy/pilot sign-off.
+- **Authenticated dashboard:** `dashboard/` is the Next.js/TypeScript production-target client with provider-hosted sign-in, encrypted sessions, scoped financial views, transaction review/reconciliation, privacy and business settings. No live configuration or deployment. See [dashboard ADR](docs/architecture/decisions/ADR-0007-authenticated-web-dashboard.md) and [staging runbook](docs/operations/dashboard-staging.md).
 - **Web companion:** `frontend/` is a responsive local demonstration; fictional data only. It does not connect to the backend.
 - **Legacy sandbox:** historical root-level Flask/AI/database files remain for reference and runtime investigation; they are **not** the AMKA 2.0 entrypoint and must not be newly deployed. The existing sandbox has not been changed. The previous README and prototype are preserved in Git history at `0e30c740`.
 
@@ -31,7 +32,8 @@ amka-ai/
   migrations/                 # Alembic; never create tables at startup
   tests/unit/
   tests/integration/          # isolated PostgreSQL only
-  frontend/                   # existing Vite demo; replace with Next.js once identity is ready
+  frontend/                   # isolated Vite demo only
+  dashboard/                  # authenticated Next.js client
   docs/architecture/          # target blueprint, ADRs, audit and phase gates
   docs/operations/            # runtime investigation
   .github/workflows/
@@ -60,6 +62,10 @@ PYTHONPATH=src uvicorn amka.api.main:app --host 127.0.0.1 --port 8000 --no-acces
 `/health` is liveness. `/ready` deliberately returns 503 until an identity adapter and the expected database migration are present. Protected APIs return 401 with no trusted authenticated actor adapter; an arbitrary user ID or header **cannot** authorize a request. No demo login is shipped. Integration tests cover both the existing test-only actor injection and cryptographically signed synthetic access tokens, and reject non-loopback or non-test database targets. See [identity ADR](docs/architecture/decisions/ADR-0003-identity-and-consent.md) and [identity staging runbook](docs/operations/identity-staging.md) for configuration and enrollment, consent and membership API contracts. Enrollment remains disabled by default. See the [WhatsApp ADR](docs/architecture/decisions/ADR-0004-signed-whatsapp-ingress.md) and [WhatsApp staging runbook](docs/operations/whatsapp-staging.md) for the signed ingress, link and inbox contract. Ingress and separate contact opt-in default off; no provider or real users configured. See the [capture ADR](docs/architecture/decisions/ADR-0005-extraction-and-confirmation.md) and [capture runbook](docs/operations/capture-staging.md) for review/confirmation and optional AI consent; external model and worker default off. See the [reply/report ADR](docs/architecture/decisions/ADR-0006-secure-replies-and-reporting.md) and [staging runbook](docs/operations/replies-reporting-staging.md); the outbound worker is separately disabled by default, with no live credentials or sends. The destructive downgrade is only for disposable test databases; use reviewed forward migrations against any persistent data.
 
 The API contract is exposed at `/api/v1/openapi.json`. Proposal and adjustment creation require a UUID `Idempotency-Key` header. Confirm/reject uses the scoped proposal ID. Reports take explicit start-inclusive/end-exclusive local dates. Calendar overview supports today, yesterday, week-to-date and month-to-date, with daily data and unknown activity on empty days. Reconciliation exposes original, effective and immutable adjustment history; new clients should send the expected revision to avoid stale edits. No bank matching or exports yet.
+
+## Authenticated dashboard
+
+See [dashboard/README.md](dashboard/README.md) for Node 24 setup, build, security tests and the local HTTPS synthetic OIDC/API browser fixture. Sign-in is disabled until the approved identity provider and API are configured. The existing Vite demo remains separate.
 
 ## Demo dashboard
 
