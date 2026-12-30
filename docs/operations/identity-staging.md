@@ -2,7 +2,7 @@
 
 ## Status and environment contract
 
-This change contains the server-side identity and consent APIs and additive migration
+The identity phase contains the server-side identity and consent APIs and additive migration
 `0002_amka_identity`. All tests use ephemeral, synthetic accounts; no live account,
 database or messaging provider is configured. The existing Vite demo remains fictional and isolated.
 
@@ -97,7 +97,7 @@ provider integration and tested operational procedures.
 - [ ] Build and test authenticated dashboard/onboarding UI and secure client session integration; Vite demo stays disconnected.
 - [ ] Test invitation expiry, session refresh/rotation, stale notice, access/revocation and cross-tenant isolation in staging.
 - [ ] Security review and pilot approval; only then enable enrollment.
-- [ ] WhatsApp next: official signed webhooks, provider event ID deduplication, separate possession challenge bound to authenticated AMKA UUID, HMAC-based phone identifier, revocable channel link, contact consent and membership checks on every message, safe confirmation, queue/outbox deduplication and retries. Do not alter the sandbox or enable contact consent until that scope and notice are approved.
+- [ ] WhatsApp: follow the [secure WhatsApp staging runbook](whatsapp-staging.md) for signed ingress, provider event deduplication, separate possession challenge, revocable channel link and durable encrypted inbox. Safe financial confirmation and outbound delivery remain gates. Do not alter the sandbox or enable contact consent until review.
 
 For the local test environment only, run `alembic upgrade head && alembic check`
 then `pytest -q tests` against an isolated loopback database whose name starts

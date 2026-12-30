@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     UniqueConstraint,
@@ -76,6 +77,9 @@ class Membership(Base):
     )
     user_id: Mapped[UUID] = mapped_column(ForeignKey("amka_users.id"), primary_key=True)
     role: Mapped[str] = mapped_column(String(16), nullable=False)
+    access_generation: Mapped[UUID] = mapped_column(
+        Uuid, nullable=False, server_default=func.gen_random_uuid()
+    )
     status: Mapped[str] = mapped_column(String(16), default="active", nullable=False)
     created_at: Mapped[datetime] = timestamp()
     __table_args__ = (
@@ -94,6 +98,17 @@ class MessagingIdentity(Base):
     provider_subject_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     user_id: Mapped[UUID] = mapped_column(ForeignKey("amka_users.id"), nullable=False)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    link_generation: Mapped[UUID | None] = mapped_column(Uuid)
+    link_membership_generation: Mapped[UUID | None] = mapped_column(Uuid)
+    link_notice_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("amka_consent_records.id", name="fk_messaging_link_notice")
+    )
+    link_consent_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("amka_consent_records.id", name="fk_messaging_link_consent")
+    )
+    selected_business_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("amka_businesses.id", name="fk_messaging_selected_business")
+    )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
         UniqueConstraint(
@@ -112,6 +127,7 @@ class InboundMessage(Base):
     )
     received_at: Mapped[datetime] = timestamp()
     state: Mapped[str] = mapped_column(String(20), default="received", nullable=False)
+    disposition: Mapped[str | None] = mapped_column(String(40))
     correlation_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
     __table_args__ = (
         UniqueConstraint(
@@ -392,4 +408,85 @@ class BusinessInvitation(Base):
             name="ck_invitation_redemption",
         ),
         Index("ix_invitation_business", "business_id", "created_at"),
+    )
+
+
+class WhatsAppLinkChallenge(Base):
+    __tablename__ = "amka_whatsapp_link_challenges"
+    id: Mapped[UUID] = identifier()
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("amka_users.id"), nullable=False)
+    session_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_auth_sessions.id"), nullable=False
+    )
+    business_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_businesses.id"), nullable=False
+    )
+    notice_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_consent_records.id"), nullable=False
+    )
+    consent_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_consent_records.id"), nullable=False
+    )
+    membership_generation: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    subject_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_at: Mapped[datetime] = timestamp()
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    invalidated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        Index("ix_whatsapp_challenge_user_created", "user_id", "created_at"),
+        CheckConstraint("expires_at > created_at", name="ck_whatsapp_challenge_expiry"),
+        CheckConstraint(
+            "completed_at IS NULL OR invalidated_at IS NULL",
+            name="ck_whatsapp_challenge_terminal",
+        ),
+    )
+
+
+class InboundPayload(Base):
+    """Encrypted, expiring work item. Deleting payload leaves event-ID tombstone."""
+
+    __tablename__ = "amka_inbound_payloads"
+    message_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_inbound_messages.id"), primary_key=True
+    )
+    identity_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_messaging_identities.id"), nullable=False
+    )
+    generation: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("amka_users.id"), nullable=False)
+    business_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_businesses.id"), nullable=False
+    )
+    notice_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_consent_records.id"), nullable=False
+    )
+    consent_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_consent_records.id"), nullable=False
+    )
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    key_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    lease_id: Mapped[UUID | None] = mapped_column(Uuid)
+    leased_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint(
+            "attempts >= 0 AND attempts <= 3", name="ck_inbound_payload_attempts"
+        ),
+        CheckConstraint(
+            "(lease_id IS NULL) = (leased_until IS NULL)",
+            name="ck_inbound_payload_lease",
+        ),
+        Index("ix_inbound_payload_ready", "available_at", "leased_until"),
+        Index("ix_inbound_payload_expiry", "expires_at"),
+        Index("ix_inbound_payload_user", "user_id"),
     )

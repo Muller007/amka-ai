@@ -9,7 +9,7 @@ Main at 0e30c7401cbf9fa6dd325d6dd3c502fff6f48995 contains the legacy Flask/Twili
 ## Trust boundaries and data flow
 
 ```
-WhatsApp provider (future signed, durable ingress)     Web (future authenticated session)
+WhatsApp provider (signed, durable ingress; off by default)     Web (future authenticated session)
                   |                                            |
                   +--- validated channel identity / actor ----+
                                         |
@@ -36,7 +36,7 @@ WhatsApp provider (future signed, durable ingress)     Web (future authenticated
 - Server actor resolution uses verified asymmetric access tokens from an explicitly configured issuer; unconfigured defaults reject every protected request. The test-only injected port is unavailable through HTTP or environment configuration. No browser-supplied user/business ID proves membership; no demo authentication bypass.
 - Proposal confirmation is a permission-checked, locked, atomic idempotent command. An existing transaction is returned on replay; uncertain or expired proposals cannot be confirmed.
 - Original transactions are immutable at the service interface; corrections and voids append adjustment events with reasons and actor. The effective view is used for summaries. Explicit date ranges in business timezone and UTC event times. Absence of records means unknown activity, not a measured zero.
-- PostgreSQL is authoritative. Four decimal places, explicit ZAR for the SA pilot, exact Decimal arithmetic. No float financial arithmetic, cross-currency aggregation or automated credit decisions. Ledger and outbox writes are atomic; worker claiming/retry/delivery is not implemented yet.
+- PostgreSQL is authoritative. Four decimal places, explicit ZAR for the SA pilot, exact Decimal arithmetic. No float financial arithmetic, cross-currency aggregation or automated credit decisions. Ledger and outbox writes are atomic; inbound encrypted inbox has claiming/retry/expiry controls. Outbound delivery, AI handler and actual worker deployment are not implemented yet.
 
 ## Delivery scope and gate status
 
@@ -45,7 +45,7 @@ WhatsApp provider (future signed, durable ingress)     Web (future authenticated
 | 0 Discovery | repo audit carried forward; current sensitive artefact hygiene; trust model and ADRs | owner verifies actual sandbox runtime, credential/data provenance, pilot assumptions |
 | 1 Foundation | installable Python 3.12+ modular package, FastAPI, PostgreSQL migration, SQLAlchemy, health/readiness, structured request metadata, CI | staging hosting, database restore, retention and SLO/RPO/RTO approval |
 | 2 Identity/business | verified-token adapter, stable UUID enrollment, notice history and separate optional channel consent, revocable sessions, owner-controlled invitations/membership | live provider contract, signup/login/recovery/MFA, verified channel linking, authenticated UI, rate limits, privacy review and staging tests |
-| 3 Messaging | inbound event, messaging identity and outbox storage constraints | official signed webhook adapter, provider replay protection, worker retry/outage tests |
+| 3 Messaging | verified Twilio webhook, scoped one-use possession proof, revocation, MessageSid idempotency, encrypted inbox, worker leases/retries and expiry/purge | actual provider/staging contract, scheduled purge, hosting/monitoring/rate limits, outbound handler, provider delivery and load testing |
 | 4 Capture | strict extraction candidate contract, pending proposals, explicit confirmation and replay safety | AI/provider adapter, clarification dialogue, language/evaluation gates |
 | 5 Ledger/reporting | transaction, append-only correction/void history, deterministic period summary, paginated ledger | private export jobs, consent/data subject process, full concurrency/load/recovery verification |
 | 6 Web dashboard | preserve local demo and align terminology; no real data connection | Next.js/TypeScript authenticated web dashboard, tested API contract and session lifecycle |

@@ -1,5 +1,6 @@
 """AMKA 2.0 entrypoint, intentionally separate from the legacy Flask sandbox."""
 
+import asyncio
 import json
 import logging
 import os
@@ -11,10 +12,12 @@ from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 
 from amka.application.contracts import AdjustmentInput, ProposalInput
 from amka.application.identity import (
@@ -33,6 +36,15 @@ from amka.application.identity import (
     RedeemInput,
     WhatsAppConsentInput,
 )
+from amka.application.messaging import (
+    ContextInput,
+    LinkInput,
+    MessagingRateLimited,
+    MessagingUnavailable,
+    WebhookMalformed,
+    WebhookRejected,
+    WebhookTooLarge,
+)
 from amka.application.ports import Conflict, Forbidden, NotFound
 from amka.domain.ledger import DomainError
 from amka.infrastructure.auth.tokens import (
@@ -44,9 +56,16 @@ from amka.infrastructure.auth.tokens import (
 )
 from amka.infrastructure.database.identity import PostgresIdentity
 from amka.infrastructure.database.ledger import PostgresLedger
+from amka.infrastructure.database.messaging import PostgresMessaging
 from amka.infrastructure.database.session import make_sessions
+from amka.infrastructure.messaging.twilio import (
+    MAX_WEBHOOK_BYTES,
+    WEBHOOK_PATH,
+    TwilioGateway,
+    TwilioSettings,
+)
 
-REVISION = "0002_amka_identity"
+REVISION = "0003_amka_whatsapp"
 logger = logging.getLogger("amka.requests")
 ActorResolver = Callable[[Request], UUID | None]
 
@@ -133,6 +152,7 @@ def create_app(
     clock=None,
     verifier: TokenVerifier | None = None,
     privacy_policy: PrivacyPolicy | None = None,
+    twilio_gateway: TwilioGateway | None = None,
 ):
     # A trusted test-only actor resolver may be injected by Python callers, never via HTTP/env.
     # Deployed API accepts only the verified external access-token adapter.
@@ -154,6 +174,15 @@ def create_app(
     )
     if sessions is not None and verifier is not None and privacy_policy is not None:
         identity = PostgresIdentity(sessions, privacy_policy, clock=clock)
+    if twilio_gateway is None:
+        twilio_settings = TwilioSettings.from_environment()
+        if twilio_settings is not None:
+            twilio_gateway = TwilioGateway(twilio_settings)
+    messaging = (
+        PostgresMessaging(sessions, privacy_policy, twilio_gateway, clock=clock)
+        if identity is not None
+        else None
+    )
     app = FastAPI(
         title="AMKA 2.0",
         version="2.0.0-dev",
@@ -252,6 +281,7 @@ def create_app(
             request, 422, "invalid_request", "Request does not match the contract."
         )
 
+    @app.exception_handler(MessagingUnavailable)
     @app.exception_handler(KeyServiceUnavailable)
     @app.exception_handler(ServiceUnavailable)
     @app.exception_handler(SQLAlchemyError)
@@ -267,6 +297,28 @@ def create_app(
             )
         )
         return error(request, 503, "unavailable", "Service temporarily unavailable.")
+
+    @app.exception_handler(WebhookRejected)
+    async def webhook_rejected(request, exc):
+        return error(request, 403, "webhook_rejected", "Webhook verification failed.")
+
+    @app.exception_handler(WebhookMalformed)
+    async def webhook_malformed(request, exc):
+        return error(request, 400, "invalid_webhook", "Webhook envelope is invalid.")
+
+    @app.exception_handler(WebhookTooLarge)
+    async def webhook_too_large(request, exc):
+        return error(
+            request, 413, "webhook_too_large", "Webhook exceeds the allowed size."
+        )
+
+    @app.exception_handler(MessagingRateLimited)
+    async def messaging_rate_limited(request, exc):
+        response = error(
+            request, 429, "rate_limited", "Wait before requesting another link."
+        )
+        response.headers["Retry-After"] = "60"
+        return response
 
     def require_principal(request: Request) -> Principal:
         headers = request.headers.getlist("authorization")
@@ -294,6 +346,102 @@ def create_app(
     def identity_actor(request: Request) -> UUID:
         principal = require_principal(request)
         return identity.resolve(principal, request.state.correlation_id).user_id
+
+    def messaging_actor(request: Request):
+        principal = require_principal(request)
+        if messaging is None:
+            raise ServiceUnavailable()
+        # Revocation and status stay available after notice or contact consent withdrawal.
+        return identity.resolve(
+            principal, request.state.correlation_id, require_notice=False
+        )
+
+    @app.post("/api/v1/me/whatsapp/challenges")
+    def start_whatsapp_link(
+        command: LinkInput,
+        request: Request,
+        principal: Annotated[Principal, Depends(require_principal)],
+    ):
+        if messaging is None:
+            raise ServiceUnavailable()
+        actor = identity.resolve(principal, request.state.correlation_id)
+        return messaging.begin_link(actor, command, request.state.correlation_id)
+
+    @app.get("/api/v1/me/whatsapp/challenges/{challenge_id}")
+    def whatsapp_challenge(challenge_id: UUID, request: Request):
+        actor = messaging_actor(request)
+        return messaging.challenge(actor.user_id, challenge_id)
+
+    @app.get("/api/v1/me/whatsapp/channels")
+    def whatsapp_channels(request: Request):
+        actor = messaging_actor(request)
+        return messaging.channels(actor.user_id)
+
+    @app.put("/api/v1/me/whatsapp/channels/{link_id}/business")
+    def whatsapp_business(link_id: UUID, command: ContextInput, request: Request):
+        actor = messaging_actor(request)
+        return messaging.select_business(
+            actor.user_id, link_id, command.business_id, request.state.correlation_id
+        )
+
+    @app.post("/api/v1/me/whatsapp/channels/{link_id}/unlink")
+    def whatsapp_unlink(link_id: UUID, request: Request):
+        actor = messaging_actor(request)
+        return messaging.unlink(actor.user_id, link_id, request.state.correlation_id)
+
+    @app.post(WEBHOOK_PATH)
+    async def twilio_webhook(request: Request):
+        # Signature binds the exact externally configured URL (not a caller-controlled Host
+        # or X-Forwarded-* header). Only the registered form POST route, no query string.
+        if messaging is None or not messaging.enabled:
+            raise MessagingUnavailable()
+        signatures = request.headers.getlist("x-twilio-signature")
+        if len(signatures) != 1:
+            raise WebhookRejected()
+        if request.scope.get("query_string"):
+            raise WebhookMalformed()
+        media = request.headers.getlist("content-type")
+        if (
+            len(media) != 1
+            or media[0].split(";", 1)[0].strip().lower()
+            != "application/x-www-form-urlencoded"
+        ):
+            raise WebhookMalformed()
+        encodings = request.headers.getlist("content-encoding")
+        if encodings and encodings != ["identity"]:
+            raise WebhookMalformed()
+        lengths = request.headers.getlist("content-length")
+        if len(lengths) > 1:
+            raise WebhookMalformed()
+        if lengths:
+            if not lengths[0].isdigit() or len(lengths[0]) > 10:
+                raise WebhookMalformed()
+            if int(lengths[0]) > MAX_WEBHOOK_BYTES:
+                raise WebhookTooLarge()
+        body = bytearray()
+        try:
+            async with asyncio.timeout(5):
+                async for chunk in request.stream():
+                    if len(body) + len(chunk) > MAX_WEBHOOK_BYTES:
+                        raise WebhookTooLarge()
+                    body.extend(chunk)
+        except (TimeoutError, ClientDisconnect):
+            raise WebhookMalformed() from None
+        verified = twilio_gateway.verify_form(bytes(body), signatures[0])
+        # DB operations on a worker thread; acknowledge only after committed durable acceptance.
+        outcome = await run_in_threadpool(
+            messaging.accept, verified, request.state.correlation_id
+        )
+        logger.info(
+            json.dumps(
+                {
+                    "module": "whatsapp_ingress",
+                    "correlation_id": str(request.state.correlation_id),
+                    "outcome": outcome,
+                }
+            )
+        )
+        return Response("<Response/>", status_code=200, media_type="application/xml")
 
     @app.get("/api/v1/privacy/notice")
     def notice():
