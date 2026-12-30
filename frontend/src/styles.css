@@ -1000,3 +1000,25 @@ footer {
     display: inline;
   }
 }
+
+/* Explicit recorded-data basis; never suggest a complete balance. */
+.data-basis {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid #d5e3ce;
+  background: #eef4e9;
+  color: #405b49;
+  padding: 11px 14px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  margin: 0 0 15px;
+}
+.data-basis svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.data-basis strong {
+  color: #254d39;
+}

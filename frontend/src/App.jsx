@@ -40,6 +40,7 @@ import {
   read,
   money,
   shortDate,
+  shift,
 } from "./ledger.js";
 const nav = [
   ["Overview", LayoutDashboard],
@@ -214,37 +215,67 @@ export default function App() {
     );
   }
   function summary() {
+    const date = today();
+    const periodLabel =
+      period === "today"
+        ? shortDate(date)
+        : period === "week"
+          ? shortDate(shift(date, -6)) + " – " + shortDate(date)
+          : period === "month"
+            ? shortDate(date.slice(0, 7) + "-01") + " – " + shortDate(date)
+            : "All recorded dates";
+    const noRecords = selected.length === 0;
     return (
-      <div className="stats-grid">
-        <article className="stat total">
-          <div className="stat-head">
-            <span>Net cash flow</span>
-            <Wallet size={21} />
-          </div>
-          <strong>{money(stats.net)}</strong>
-          <small>Income less recorded expenses</small>
-        </article>
-        {["income", "expense"].map((type) => (
-          <article className="stat" key={type}>
-            <div className="stat-head">
-              <span>{type === "income" ? "Money in" : "Money out"}</span>
-              <span className={"entry-icon " + type}>
-                {type === "income" ? (
-                  <ArrowDownLeft size={20} />
-                ) : (
-                  <ArrowUpRight size={20} />
-                )}
-              </span>
-            </div>
+      <>
+        <div className="data-basis" role="note">
+          <Info size={17} />
+          <span>
             <strong>
-              {money(type === "income" ? stats.income : stats.expenses)}
+              {periodLabel} · ZAR · {selected.length} confirmed demo{" "}
+              {selected.length === 1 ? "entry" : "entries"}
             </strong>
+            <br />
+            Based only on recorded entries. Missing records mean unknown
+            activity, not zero activity.
+          </span>
+        </div>
+        <div className="stats-grid">
+          <article className="stat total">
+            <div className="stat-head">
+              <span>Net recorded movement</span>
+              <Wallet size={21} />
+            </div>
+            <strong>{noRecords ? "—" : money(stats.net)}</strong>
             <small>
-              {selected.filter((e) => e.type === type).length} {type} entries
+              Recorded income less expenses · not a balance or profit
             </small>
           </article>
-        ))}
-      </div>
+          {["income", "expense"].map((type) => (
+            <article className="stat" key={type}>
+              <div className="stat-head">
+                <span>
+                  {type === "income" ? "Recorded income" : "Recorded expenses"}
+                </span>
+                <span className={"entry-icon " + type}>
+                  {type === "income" ? (
+                    <ArrowDownLeft size={20} />
+                  ) : (
+                    <ArrowUpRight size={20} />
+                  )}
+                </span>
+              </div>
+              <strong>
+                {noRecords
+                  ? "—"
+                  : money(type === "income" ? stats.income : stats.expenses)}
+              </strong>
+              <small>
+                {selected.filter((e) => e.type === type).length} {type} entries
+              </small>
+            </article>
+          ))}
+        </div>
+      </>
     );
   }
   function chart() {
@@ -254,48 +285,61 @@ export default function App() {
       <section className="card">
         <div className="card-heading">
           <div>
-            <h2>Cash activity</h2>
-            <p>Last 7 days within selected period</p>
+            <h2>Recorded activity</h2>
+            <p>
+              Last 7 days in the selected period · unrecorded activity is
+              unknown
+            </p>
           </div>
           <span className="chart-legend">
             <i /> In <i /> Out
           </span>
         </div>
-        <div className="chart">
-          <div className="chart-ticks">
-            <span>{money(peak)}</span>
-            <span>{money(peak / 2)}</span>
-            <span>R 0</span>
-          </div>
-          <div className="chart-bars">
-            {days.map((d) => (
-              <div className="day" key={d.date}>
-                <div
-                  className="bars"
-                  aria-label={
-                    shortDate(d.date) +
-                    ": income " +
-                    money(d.income) +
-                    ", expenses " +
-                    money(d.expenses)
-                  }
-                  title={
-                    shortDate(d.date) +
-                    " · " +
-                    money(d.income) +
-                    " in · " +
-                    money(d.expenses) +
-                    " out"
-                  }
-                >
-                  <i style={{ height: (100 * d.income) / peak + "%" }} />
-                  <i style={{ height: (100 * d.expenses) / peak + "%" }} />
+        {!selected.length ? (
+          <p className="empty">
+            No confirmed demo entries in this period. Activity is unknown.
+          </p>
+        ) : (
+          <div className="chart">
+            <div className="chart-ticks">
+              <span>{money(peak)}</span>
+              <span>{money(peak / 2)}</span>
+              <span>R 0</span>
+            </div>
+            <div className="chart-bars">
+              {days.map((d) => (
+                <div className="day" key={d.date}>
+                  <div
+                    className="bars"
+                    aria-label={
+                      shortDate(d.date) +
+                      (d.count === 0
+                        ? ": no records, activity unknown"
+                        : ": recorded income " +
+                          money(d.income) +
+                          ", expenses " +
+                          money(d.expenses))
+                    }
+                    title={
+                      shortDate(d.date) +
+                      (d.count === 0
+                        ? " · No records (activity unknown)"
+                        : " · " +
+                          money(d.income) +
+                          " in · " +
+                          money(d.expenses) +
+                          " out")
+                    }
+                  >
+                    <i style={{ height: (100 * d.income) / peak + "%" }} />
+                    <i style={{ height: (100 * d.expenses) / peak + "%" }} />
+                  </div>
+                  <span>{shortDate(d.date)}</span>
                 </div>
-                <span>{shortDate(d.date)}</span>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </section>
     );
   }
@@ -328,7 +372,9 @@ export default function App() {
             </div>
           ))
         ) : (
-          <p className="empty">No entries in this period.</p>
+          <p className="empty">
+            No recorded entries in this period. Activity is unknown.
+          </p>
         )}
       </section>
     );
@@ -418,7 +464,7 @@ export default function App() {
           </div>
           <div className="top-right">
             <span className="demo-label">
-              <i /> Local demo
+              <i /> AMKA 2.0 demo
             </span>
             <span className="avatar" aria-label="Demo account">
               A
@@ -440,7 +486,7 @@ export default function App() {
                 {
                   {
                     Overview:
-                      "Know what comes in, what goes out, and what remains.",
+                      "Understand your confirmed recorded income and expenses.",
                     Transactions:
                       "Manage the records you have added to this device.",
                     Insights: "Understand patterns in your recorded cash flow.",
@@ -605,11 +651,11 @@ export default function App() {
                 {categories("income")}
                 <section className="card insight-note">
                   <Landmark size={27} />
-                  <h2>What does net cash flow mean?</h2>
+                  <h2>What is net recorded movement?</h2>
                   <p>
                     Money recorded coming in minus money recorded going out. It
                     is not your bank balance, accounting profit or credit score.
-                    Missing entries can change the result.
+                    Missing entries mean unknown activity, not a measured zero.
                   </p>
                   <button
                     className="text-button"
@@ -679,9 +725,13 @@ export default function App() {
             <div className="card-heading">
               <div>
                 <h2 id="entry-title">
-                  {form.id ? "Edit transaction" : "New transaction"}
+                  {form.id ? "Edit demo entry" : "Review transaction proposal"}
                 </h2>
-                <p>Use fictional details only.</p>
+                <p>
+                  Use fictional details only. Review the amount, date and
+                  direction before confirming. This demo is not an authoritative
+                  ledger.
+                </p>
               </div>
               <button
                 type="button"
@@ -770,7 +820,8 @@ export default function App() {
                 Cancel
               </button>
               <button type="submit" className="primary">
-                <Check size={18} /> Save transaction
+                <Check size={18} />{" "}
+                {form.id ? "Save demo correction" : "Confirm demo entry"}
               </button>
             </div>
           </form>

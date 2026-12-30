@@ -60,3 +60,12 @@ test("local data handles invalid storage and empty ledger", () => {
   assert.deepEqual(read({ getItem: (k) => (k === KEY ? "[]" : null) }), []);
   assert.equal(read({ getItem: () => "{broken" }).length, 12);
 });
+
+test("daily activity distinguishes days with no records from recorded activity", async () => {
+  const { daily } = await import("../src/ledger.js");
+  const days = daily([], "2026-12-30");
+  assert.equal(days.length, 7);
+  assert.ok(days.every((d) => d.count === 0));
+  const entries = sample("2026-12-30");
+  assert.ok(daily(entries, "2026-12-30").some((d) => d.count > 0));
+});

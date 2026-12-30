@@ -130,7 +130,8 @@ export function totals(entries) {
 export function daily(entries, n = today()) {
   return Array.from({ length: 7 }, (_, i) => {
     const date = shift(n, i - 6);
-    return { date, ...totals(entries.filter((e) => e.date === date)) };
+    const records = entries.filter((e) => e.date === date);
+    return { date, count: records.length, ...totals(records) };
   });
 }
 export function breakdown(entries, type) {
