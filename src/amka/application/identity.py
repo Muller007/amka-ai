@@ -12,6 +12,7 @@ from amka.application.contracts import StrictModel
 
 PURPOSE = "service_notice"
 WHATSAPP_PURPOSE = "whatsapp_contact"
+AI_PURPOSE = "ai_transaction_extraction"
 
 
 class AuthenticationRequired(Exception):
@@ -36,6 +37,7 @@ class PrivacyPolicy:
     notice_url: str
     enrollment_enabled: bool = False
     whatsapp_opt_in_enabled: bool = False
+    ai_opt_in_enabled: bool = False
 
     def __post_init__(self):
         from urllib.parse import urlsplit
@@ -50,7 +52,11 @@ class PrivacyPolicy:
             or parts.query
             or parts.fragment
             or (
-                (self.enrollment_enabled or self.whatsapp_opt_in_enabled)
+                (
+                    self.enrollment_enabled
+                    or self.whatsapp_opt_in_enabled
+                    or self.ai_opt_in_enabled
+                )
                 and self.version.lower().startswith("draft")
             )
         ):
@@ -64,13 +70,14 @@ class PrivacyPolicy:
         url = os.getenv("AMKA_PRIVACY_NOTICE_URL")
         enabled = os.getenv("AMKA_ENABLE_ENROLLMENT", "false")
         whatsapp = os.getenv("AMKA_ENABLE_WHATSAPP_OPT_IN", "false")
-        if enabled not in ("true", "false") or whatsapp not in ("true", "false"):
+        ai = os.getenv("AMKA_ENABLE_AI_OPT_IN", "false")
+        if any(value not in ("true", "false") for value in (enabled, whatsapp, ai)):
             raise ValueError("Enrollment and opt-in flags must be true or false.")
-        if not version and not url and enabled == "false" and whatsapp == "false":
+        if not version and not url and enabled == whatsapp == ai == "false":
             return None
         if not version or not url:
             raise ValueError("Configure a privacy notice version and URL together.")
-        return cls(version, url, enabled == "true", whatsapp == "true")
+        return cls(version, url, enabled == "true", whatsapp == "true", ai == "true")
 
 
 class AcknowledgeInput(StrictModel):

@@ -19,8 +19,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
+from amka.application.capture import AnswerInput, EditInput, ReviewInput
 from amka.application.contracts import AdjustmentInput, ProposalInput
 from amka.application.identity import (
+    AI_PURPOSE,
     PURPOSE,
     WHATSAPP_PURPOSE,
     AcknowledgeInput,
@@ -54,6 +56,7 @@ from amka.infrastructure.auth.tokens import (
     Principal,
     TokenVerifier,
 )
+from amka.infrastructure.database.capture import PostgresCapture
 from amka.infrastructure.database.identity import PostgresIdentity
 from amka.infrastructure.database.ledger import PostgresLedger
 from amka.infrastructure.database.messaging import PostgresMessaging
@@ -65,7 +68,7 @@ from amka.infrastructure.messaging.twilio import (
     TwilioSettings,
 )
 
-REVISION = "0003_amka_whatsapp"
+REVISION = "0004_amka_capture"
 logger = logging.getLogger("amka.requests")
 ActorResolver = Callable[[Request], UUID | None]
 
@@ -97,6 +100,7 @@ class ProposalView(BaseModel):
     amount: str
     currency: Literal["ZAR"]
     occurred_at: datetime
+    time_precision: Literal["timestamp", "date"]
     description: str
     expires_at: datetime
 
@@ -107,6 +111,7 @@ class EffectiveView(BaseModel):
     amount: str
     currency: Literal["ZAR"]
     occurred_at: datetime
+    time_precision: Literal["timestamp", "date"]
     recorded_at: datetime
     source: Literal["web", "whatsapp"]
     description: str
@@ -181,6 +186,11 @@ def create_app(
     messaging = (
         PostgresMessaging(sessions, privacy_policy, twilio_gateway, clock=clock)
         if identity is not None
+        else None
+    )
+    capture = (
+        PostgresCapture(sessions, messaging, clock=clock)
+        if messaging is not None
         else None
     )
     app = FastAPI(
@@ -443,6 +453,73 @@ def create_app(
         )
         return Response("<Response/>", status_code=200, media_type="application/xml")
 
+    def capture_actor(request):
+        principal = require_principal(request)
+        if capture is None:
+            raise ServiceUnavailable()
+        return identity.resolve(principal, request.state.correlation_id)
+
+    @app.get("/api/v1/businesses/{business_id}/capture/drafts")
+    def capture_list(business_id: UUID, request: Request):
+        actor = capture_actor(request)
+        return capture.list(actor, business_id)
+
+    @app.get("/api/v1/businesses/{business_id}/capture/drafts/{draft_id}")
+    def capture_get(business_id: UUID, draft_id: UUID, request: Request):
+        actor = capture_actor(request)
+        return capture.get(actor, business_id, draft_id)
+
+    @app.put("/api/v1/businesses/{business_id}/capture/drafts/{draft_id}")
+    def capture_edit(
+        business_id: UUID, draft_id: UUID, command: EditInput, request: Request
+    ):
+        actor = capture_actor(request)
+        return capture.edit(
+            actor, business_id, draft_id, command, request.state.correlation_id
+        )
+
+    @app.post("/api/v1/businesses/{business_id}/capture/drafts/{draft_id}/answer")
+    def capture_answer(
+        business_id: UUID, draft_id: UUID, command: AnswerInput, request: Request
+    ):
+        actor = capture_actor(request)
+        return capture.action(
+            actor,
+            business_id,
+            draft_id,
+            command,
+            request.state.correlation_id,
+            "answer",
+        )
+
+    @app.post("/api/v1/businesses/{business_id}/capture/drafts/{draft_id}/confirm")
+    def capture_confirm(
+        business_id: UUID, draft_id: UUID, command: ReviewInput, request: Request
+    ):
+        actor = capture_actor(request)
+        return capture.action(
+            actor,
+            business_id,
+            draft_id,
+            command,
+            request.state.correlation_id,
+            "confirm",
+        )
+
+    @app.post("/api/v1/businesses/{business_id}/capture/drafts/{draft_id}/reject")
+    def capture_reject(
+        business_id: UUID, draft_id: UUID, command: ReviewInput, request: Request
+    ):
+        actor = capture_actor(request)
+        return capture.action(
+            actor,
+            business_id,
+            draft_id,
+            command,
+            request.state.correlation_id,
+            "reject",
+        )
+
     @app.get("/api/v1/privacy/notice")
     def notice():
         if privacy_policy is None:
@@ -454,6 +531,8 @@ def create_app(
             "enrollment_enabled": privacy_policy.enrollment_enabled,
             "optional_whatsapp_purpose": WHATSAPP_PURPOSE,
             "whatsapp_opt_in_enabled": privacy_policy.whatsapp_opt_in_enabled,
+            "optional_ai_purpose": AI_PURPOSE,
+            "ai_opt_in_enabled": privacy_policy.ai_opt_in_enabled,
         }
 
     @app.post("/api/v1/onboarding")
@@ -485,6 +564,16 @@ def create_app(
         principal: Annotated[Principal, Depends(require_principal)],
     ):
         return identity.grant_whatsapp_consent(
+            principal, command, request.state.correlation_id
+        )
+
+    @app.post("/api/v1/me/consents/ai")
+    def ai_consent(
+        command: WhatsAppConsentInput,
+        request: Request,
+        principal: Annotated[Principal, Depends(require_principal)],
+    ):
+        return identity.grant_ai_consent(
             principal, command, request.state.correlation_id
         )
 

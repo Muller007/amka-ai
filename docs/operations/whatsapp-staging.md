@@ -70,10 +70,7 @@ verified channel, exact opt-in/notice records, active membership and generation,
 context and expiry. A stranded lease is reclaimable after 60 seconds. `finish(message_id,
 lease_id, retry=True)` schedules retry with 30/60-second backoff, three attempts maximum;
 stale leases cannot finish subsequently claimed work. Completed/expired/failed work
-removes the ciphertext and keeps minimal event metadata. No external delivery or AI
-handler currently calls this port. Future capture must recheck authorization and use
-idempotency and one atomic transaction for financial commands; never assume a lease is
-financial authority. Outbound sends/templates/status webhooks/confirmation UI are pending.
+removes the ciphertext and keeps minimal event metadata. The [capture worker](capture-staging.md) now consumes this port and atomically finishes scoped review/confirmation. Never assume a lease is financial authority; no live worker or external provider is configured. Outbound sends/templates/status webhooks/confirmation UI are pending.
 
 ### Cleanup and operational controls
 

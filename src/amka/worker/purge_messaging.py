@@ -2,6 +2,7 @@
 
 import json
 
+from amka.infrastructure.database.capture import PostgresCapture
 from amka.infrastructure.database.messaging import PostgresMessaging
 from amka.infrastructure.database.session import make_sessions
 
@@ -10,7 +11,16 @@ def main():
     sessions = make_sessions()
     try:
         count = PostgresMessaging(sessions, None).purge_expired(limit=1000)
-        print(json.dumps({"job": "purge_expired_messaging_payloads", "purged": count}))
+        drafts = PostgresCapture(sessions, None).purge_expired()
+        print(
+            json.dumps(
+                {
+                    "job": "purge_expired_messaging_payloads",
+                    "purged": count,
+                    "expired_drafts": drafts,
+                }
+            )
+        )
     finally:
         sessions.kw["bind"].dispose()
 
