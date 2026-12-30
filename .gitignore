@@ -71,3 +71,13 @@ frontend/node_modules/
 frontend/dist/
 frontend/.env*
 frontend/coverage/
+
+# AMKA authenticated Next.js dashboard
+dashboard/node_modules/
+dashboard/.next/
+dashboard/next-env.d.ts
+dashboard/*.tsbuildinfo
+dashboard/.env*
+!dashboard/.env.example
+dashboard/playwright-report/
+dashboard/test-results/
