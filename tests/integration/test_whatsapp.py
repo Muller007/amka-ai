@@ -925,3 +925,352 @@ def test_viewer_never_calls_ai_or_creates_draft(env):
     assert worker.run_once() == "read_only"
     assert viewer.get(f"/api/v1/businesses/{bid}/capture/drafts").status_code == 403
     assert tx_count(sessions, bid) == 0
+
+
+@pytest.fixture
+def reply_env(env):
+    """Isolate delivery queue between tests using only the disposable fixture DB."""
+    from sqlalchemy import update
+
+    from amka.infrastructure.database.models import OutboundReply, OutboxEvent
+    from amka.infrastructure.database.outbound import PostgresOutbound, ReplyDispatcher
+
+    sessions, _gateway, service, _pub, _client, webhook, clock = env
+    with sessions.begin() as session:
+        session.execute(
+            update(OutboxEvent)
+            .where(
+                OutboxEvent.event_type == "capture.reply_requested",
+                OutboxEvent.state.in_(("pending", "processing")),
+            )
+            .values(state="failed")
+        )
+        session.execute(
+            update(OutboundReply)
+            .where(OutboundReply.state == "accepted")
+            .values(state="failed")
+        )
+    store = PostgresOutbound(sessions, service, clock=lambda: clock[0])
+
+    class FakeProvider:
+        def __init__(self):
+            self.origins = {}
+            self.calls = []
+            self.lookups = []
+            self.error = None
+            self.on_lookup = None
+            self.status_state = "delivered"
+            self.sent_sids = []
+
+        def origin(self, sid):
+            self.lookups.append(sid)
+            if self.on_lookup:
+                self.on_lookup()
+            return self.origins[sid]
+
+        def send(self, reply):
+            from amka.application.outbound import SendReceipt
+
+            self.calls.append(reply)
+            if self.error:
+                raise self.error
+            sid = "SM" + uuid4().hex
+            self.sent_sids.append(sid)
+            return SendReceipt(sid, "accepted")
+
+        def status(self, sid):
+            from amka.application.outbound import SendReceipt
+
+            assert sid in self.sent_sids
+            return SendReceipt(sid, self.status_state)
+
+    provider = FakeProvider()
+    dispatcher = ReplyDispatcher(store, provider)
+    capture = processor_for(sessions, service, clock)
+
+    def enqueue(body, phone=PHONE):
+        from amka.application.outbound import InboundOrigin
+
+        response, sid = webhook(body, phone=phone)
+        assert response.status_code == 200, response.text
+        provider.origins[sid] = InboundOrigin(
+            sid, ACCOUNT, "whatsapp:" + phone, RECEIVER, clock[0], "inbound"
+        )
+        outcome = capture.run_once()
+        clock[0] += timedelta(seconds=2)  # ensure SQL server available_at is in scope
+        return sid, outcome
+
+    def delivery(sid):
+        message_id = event_state(sessions, sid)[0]
+        with sessions.begin() as session:
+            job = session.scalar(
+                select(OutboxEvent).where(
+                    OutboxEvent.resource_id == message_id,
+                    OutboxEvent.event_type == "capture.reply_requested",
+                )
+            )
+            result = session.get(OutboundReply, job.id)
+            return (
+                job.state,
+                job.attempts,
+                result.state,
+                result.provider_sid,
+                result.reason,
+            )
+
+    return env, store, provider, dispatcher, enqueue, delivery
+
+
+def test_reply_review_confirm_report_and_delivery_status(reply_env):
+    env, store, provider, dispatcher, enqueue, delivery = reply_env
+    sessions, _, _, _, client, webhook, clock = env
+    owner, _, bid = client()
+    send_link(owner, bid, webhook)
+    sid, state = enqueue("I sold goods worth R250.25 today")
+    assert state == "review_required"
+    draft = drafts(owner, bid)[0]
+    assert tx_count(sessions, bid) == 0
+    assert dispatcher.run_once() == "accepted"
+    reply = provider.calls[0]
+    assert reply.destination == "whatsapp:" + PHONE
+    assert "R250.2500" in reply.body and draft["confirm_command"] in reply.body
+    assert "not recorded" in reply.body and reply.validity_seconds <= 300
+    assert delivery(sid)[:3] == ("sent", 1, "accepted")
+    replay = webhook("I sold goods worth R250.25 today", sid=sid)[0]
+    assert replay.status_code == 200
+    assert dispatcher.run_once() == "idle"
+    assert len(provider.calls) == 1
+    assert tx_count(sessions, bid) == 0
+    clock[0] += timedelta(seconds=61)
+    assert store.reconcile_once(provider) == "delivered"
+    assert delivery(sid)[2] == "delivered"
+    confirm_sid, state = enqueue(draft["confirm_command"])
+    assert state == "confirmed" and tx_count(sessions, bid) == 1
+    assert dispatcher.run_once() == "accepted"
+    assert "confirmation was recorded" in provider.calls[-1].body
+    assert delivery(confirm_sid)[0] == "sent"
+    summary_sid, state = enqueue("SUMMARY TODAY")
+    assert state == "summary_requested"
+    assert dispatcher.run_once() == "accepted"
+    assert "Income: R250.2500" in provider.calls[-1].body
+    assert "not a bank balance or profit" in provider.calls[-1].body
+    assert tx_count(sessions, bid) == 1
+    assert delivery(summary_sid)[2] == "accepted"
+
+
+@pytest.mark.parametrize(
+    "wrong", ["sid", "account", "sender", "receiver", "direction", "created_at"]
+)
+def test_unverified_provider_origin_never_sends(reply_env, wrong):
+    from dataclasses import replace
+
+    env, _, provider, dispatcher, enqueue, delivery = reply_env
+    _, _, _, _, client, webhook, clock = env
+    owner, _, bid = client()
+    send_link(owner, bid, webhook)
+    sid, state = enqueue("SUMMARY WEEK")
+    assert state == "summary_requested"
+    values = {
+        "sid": "SM" + uuid4().hex,
+        "account": "AC" + "c" * 32,
+        "sender": "whatsapp:" + ALT_PHONE,
+        "receiver": "whatsapp:" + ALT_PHONE,
+        "direction": "outbound-api",
+        "created_at": clock[0] - timedelta(hours=25),
+    }
+    provider.origins[sid] = replace(provider.origins[sid], **{wrong: values[wrong]})
+    assert dispatcher.run_once() == "suppressed"
+    assert not provider.calls
+    assert delivery(sid)[2:] == ("suppressed", None, "origin_not_verified")
+
+
+def test_scope_rechecked_after_provider_lookup(reply_env):
+    env, _, provider, dispatcher, enqueue, delivery = reply_env
+    _, _, _, _, client, webhook, _ = env
+    owner, _, bid = client()
+    link = send_link(owner, bid, webhook)
+    sid, _ = enqueue("SUMMARY TODAY")
+
+    def unlink():
+        assert (
+            owner.post(
+                "/api/v1/me/whatsapp/channels/" + link["id"] + "/unlink"
+            ).status_code
+            == 200
+        )
+
+    provider.on_lookup = unlink
+    assert dispatcher.run_once() == "suppressed"
+    assert not provider.calls
+    assert delivery(sid)[2] == "suppressed"
+
+
+def test_stale_draft_not_disclosed(reply_env):
+    env, _, provider, dispatcher, enqueue, delivery = reply_env
+    sessions, _, _, _, client, webhook, _ = env
+    owner, _, bid = client()
+    send_link(owner, bid, webhook)
+    sid, _ = enqueue("I sold bread for R100 today")
+    draft = drafts(owner, bid)[0]
+    confirm_sid, state = enqueue(draft["confirm_command"])
+    assert state == "confirmed"
+    assert dispatcher.run_once() == "suppressed"
+    assert delivery(sid)[2] == "suppressed"
+    assert dispatcher.run_once() == "accepted"
+    assert delivery(confirm_sid)[2] == "accepted"
+    assert len(provider.calls) == 1
+    assert tx_count(sessions, bid) == 1
+
+
+def test_rate_limit_retry_then_ambiguous_never_resends(reply_env):
+    from amka.application.outbound import ProviderRateLimited, ProviderUncertain
+
+    env, _, provider, dispatcher, enqueue, delivery = reply_env
+    _, _, _, _, client, webhook, clock = env
+    owner, _, bid = client()
+    send_link(owner, bid, webhook)
+    sid, _ = enqueue("SUMMARY MONTH")
+    provider.error = ProviderRateLimited()
+    assert dispatcher.run_once() == "retry_wait"
+    assert delivery(sid)[:3] == ("pending", 1, "retry_wait")
+    assert dispatcher.run_once() == "idle"
+    clock[0] += timedelta(seconds=31)
+    provider.error = ProviderUncertain()
+    assert dispatcher.run_once() == "uncertain"
+    assert delivery(sid)[:3] == ("failed", 2, "uncertain")
+    clock[0] += timedelta(minutes=5)
+    assert dispatcher.run_once() == "idle"
+    assert len(provider.calls) == 2
+
+
+def test_concurrent_dispatch_and_interrupted_claim(reply_env):
+    env, store, provider, dispatcher, enqueue, delivery = reply_env
+    _, _, _, _, client, webhook, clock = env
+    owner, _, bid = client()
+    send_link(owner, bid, webhook)
+    sid, _ = enqueue("SUMMARY TODAY")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: dispatcher.run_once(), range(4)))
+    assert results.count("accepted") == 1 and results.count("idle") == 3
+    assert len(provider.calls) == 1 and delivery(sid)[1] == 1
+    abandoned, _ = enqueue("SUMMARY YESTERDAY")
+    claim = store.claim()
+    assert claim.inbound_sid == abandoned
+    clock[0] += timedelta(minutes=3)
+    assert store.expire_claims() == 1
+    assert delivery(abandoned)[2] == "uncertain"
+    assert dispatcher.run_once() == "idle"
+    assert len(provider.calls) == 1
+
+
+def test_clarification_and_empty_report_are_honest(reply_env):
+    env, _, provider, dispatcher, enqueue, _ = reply_env
+    _, _, _, _, client, webhook, _ = env
+    owner, _, bid = client()
+    send_link(owner, bid, webhook)
+    _, state = enqueue("I sold bread today")
+    assert state == "clarification_required"
+    assert dispatcher.run_once() == "accepted"
+    assert "How much" in provider.calls[-1].body
+    assert "ANSWER " in provider.calls[-1].body
+    _, state = enqueue("SUMMARY TODAY")
+    assert state == "summary_requested"
+    assert dispatcher.run_once() == "accepted"
+    assert "Activity is unknown" in provider.calls[-1].body
+    assert "Income: R0" not in provider.calls[-1].body
+
+
+def test_viewer_can_request_report_without_model_or_write(reply_env):
+    env, _, provider, dispatcher, enqueue, _ = reply_env
+    sessions, _, _, _, client, webhook, _ = env
+    owner, _, bid = client()
+    viewer, viewer_id, _ = client()
+    invite = owner.post(
+        f"/api/v1/businesses/{bid}/invitations",
+        json={"recipient_id": viewer_id, "role": "viewer"},
+    ).json()
+    assert (
+        viewer.post(
+            "/api/v1/invitations/redeem", json={"token": invite["token"]}
+        ).status_code
+        == 200
+    )
+    send_link(viewer, bid, webhook)
+    _, state = enqueue("SUMMARY WEEK")
+    assert state == "summary_requested"
+    assert dispatcher.run_once() == "accepted"
+    assert "No confirmed records" in provider.calls[-1].body
+    assert tx_count(sessions, bid) == 0
+
+
+def test_reply_quota_and_pending_expiry(reply_env, monkeypatch):
+    env, store, provider, dispatcher, enqueue, delivery = reply_env
+    _, _, _, _, client, webhook, clock = env
+    owner, _, bid = client()
+    send_link(owner, bid, webhook)
+    monkeypatch.setattr("amka.infrastructure.database.outbound.USER_HOURLY_ATTEMPTS", 1)
+    first, _ = enqueue("SUMMARY TODAY")
+    assert dispatcher.run_once() == "accepted"
+    second, _ = enqueue("SUMMARY WEEK")
+    assert dispatcher.run_once() == "suppressed"
+    assert delivery(second)[4] == "reply_quota"
+    assert delivery(first)[2] == "accepted"
+    assert len(provider.calls) == 1
+    overdue, _ = enqueue("SUMMARY MONTH")
+    clock[0] += timedelta(minutes=31)
+    assert store.expire_pending() == 1
+    assert delivery(overdue)[2:] == ("suppressed", None, "expired")
+    assert dispatcher.run_once() == "idle"
+
+
+def test_status_poll_stops_after_unlink(reply_env):
+    env, store, provider, dispatcher, enqueue, delivery = reply_env
+    _, _, _, _, client, webhook, clock = env
+    owner, _, bid = client()
+    link = send_link(owner, bid, webhook)
+    sid, _ = enqueue("SUMMARY TODAY")
+    assert dispatcher.run_once() == "accepted"
+    assert (
+        owner.post("/api/v1/me/whatsapp/channels/" + link["id"] + "/unlink").status_code
+        == 200
+    )
+    clock[0] += timedelta(seconds=61)
+
+    def forbidden(_sid):
+        pytest.fail("Revoked channel must not fetch provider status.")
+
+    provider.status = forbidden
+    assert store.reconcile_once(provider) == "uncertain"
+    assert (
+        delivery(sid)[2] == "uncertain" and delivery(sid)[4] == "status_not_authorized"
+    )
+    assert len(provider.calls) == 1
+
+
+def test_reply_metadata_has_no_address_or_text(reply_env):
+    from amka.infrastructure.database.models import OutboundReply, OutboxEvent
+
+    env, _, provider, dispatcher, enqueue, _ = reply_env
+    sessions, _, _, _, client, webhook, _ = env
+    owner, _, bid = client()
+    send_link(owner, bid, webhook)
+    sid, _ = enqueue("I sold bread for R100 today")
+    assert dispatcher.run_once() == "accepted"
+    event_id = event_state(sessions, sid)[0]
+    with sessions.begin() as session:
+        job = session.scalar(
+            select(OutboxEvent).where(OutboxEvent.resource_id == event_id)
+        )
+        assert job.payload == {"resource_id": str(event_id)}
+        assert session.get(InboundPayload, event_id) is None
+        delivery = session.get(OutboundReply, job.id)
+        assert delivery.provider_sid == provider.sent_sids[0]
+        # Only non-content metadata is persisted in the new delivery table.
+        assert set(OutboundReply.__table__.columns.keys()) == {
+            "outbox_id",
+            "state",
+            "claimed_at",
+            "checked_at",
+            "provider_sid",
+            "reason",
+        }

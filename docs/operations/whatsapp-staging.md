@@ -70,7 +70,7 @@ verified channel, exact opt-in/notice records, active membership and generation,
 context and expiry. A stranded lease is reclaimable after 60 seconds. `finish(message_id,
 lease_id, retry=True)` schedules retry with 30/60-second backoff, three attempts maximum;
 stale leases cannot finish subsequently claimed work. Completed/expired/failed work
-removes the ciphertext and keeps minimal event metadata. The [capture worker](capture-staging.md) now consumes this port and atomically finishes scoped review/confirmation. Never assume a lease is financial authority; no live worker or external provider is configured. Outbound sends/templates/status webhooks/confirmation UI are pending.
+removes the ciphertext and keeps minimal event metadata. The [capture worker](capture-staging.md) now consumes this port and atomically finishes scoped review/confirmation. Never assume a lease is financial authority; no live worker or external provider is configured. The [reply/report worker](replies-reporting-staging.md) implements reactive sends and provider status polling, disabled by default. Actual delivery, templates/status webhooks and authenticated UI are pending.
 
 ### Cleanup and operational controls
 
@@ -88,7 +88,7 @@ claim, otherwise expire; no real data retention policy is implied by this provis
 24-hour choice. Monitor signature failures, malformed requests, duplicate/ignored events,
 queue latency, retries/exhaustion, crypto errors, database saturation and cleanup failures.
 The soft global cap can overshoot under concurrent distinct users; enforce global rate limits.
-No actual Twilio sender, hosting, scheduled purge or outbound worker has been configured yet.
+No actual Twilio sender, hosting, scheduled purge or outbound worker has been configured yet. The reply/report runbook describes the new bounded CLI.
 
 ### Staging acceptance checklist
 

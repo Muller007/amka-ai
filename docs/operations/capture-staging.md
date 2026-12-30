@@ -127,3 +127,8 @@ synthetic and approved evaluation examples before expanding languages or use.
 The local baseline is intentionally narrow and does not claim reliable multilingual
 extraction or calibrated model confidence. Explicit user confirmation is mandatory
 even for highly grounded results. Human review is the authority, not the model.
+
+
+## Reply/report follow-up
+
+See [secure reply and reporting staging](replies-reporting-staging.md) for the separately disabled reactive outbound worker, delivery polling, explicit summary commands, calendar API and versioned reconciliation. No live provider or worker has been activated.
