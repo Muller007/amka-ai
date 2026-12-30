@@ -16,7 +16,7 @@ import {
   openSession,
 } from "../src/server/seal.ts";
 import { allowedRoute } from "../src/server/routes.ts";
-import { readBounded } from "../src/server/http.ts";
+import { backend, readBounded } from "../src/server/http.ts";
 import {
   money,
   localDay,
@@ -178,4 +178,55 @@ test("financial display stays exact and never converts empty activity into zero"
   assert.equal(safeWhatsApp("+27123456789"), "https://wa.me/27123456789");
   assert.equal(safeWhatsApp("https://evil.example"), null);
   assert.equal(safeHttps("javascript:alert(1)"), null);
+});
+
+test("private CSV routes are POST-only and bounded", async () => {
+  const path = ["businesses", id, "exports", id, "download"];
+  assert.equal(
+    allowedRoute("POST", path, new URLSearchParams()).download,
+    true,
+  );
+  assert.equal(allowedRoute("GET", path, new URLSearchParams()), null);
+  assert.equal(
+    allowedRoute("POST", path, new URLSearchParams("url=evil")),
+    null,
+  );
+  assert.equal(
+    allowedRoute("POST", path.slice(0, 3), new URLSearchParams()).idempotency,
+    true,
+  );
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async () =>
+      new Response("amount\r\n0.1234\r\n", {
+        headers: { "Content-Type": "text/csv" },
+      });
+    const result = await backend(c, "synthetic", path.join("/"), {
+      method: "POST",
+      download: true,
+    });
+    assert.equal(result.csv, "amount\r\n0.1234\r\n");
+    globalThis.fetch = async () =>
+      new Response("<html>invalid</html>", {
+        headers: { "Content-Type": "text/html" },
+      });
+    await assert.rejects(
+      backend(c, "synthetic", path.join("/"), {
+        method: "POST",
+        download: true,
+      }),
+    );
+    globalThis.fetch = async () =>
+      new Response("x".repeat(512 * 1024 + 1), {
+        headers: { "Content-Type": "text/csv" },
+      });
+    await assert.rejects(
+      backend(c, "synthetic", path.join("/"), {
+        method: "POST",
+        download: true,
+      }),
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
 });

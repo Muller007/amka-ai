@@ -1,6 +1,6 @@
 # AMKA authenticated web dashboard
 
-This is the production-target Next.js/TypeScript client for AMKA 2.0, not a deployment. The existing Vite demo in `../frontend` is deliberately separate. No fake login, mock financial data or browser storage is available in the application.
+This is the production-target Next.js/TypeScript client for AMKA 2.0. The web shell is deployed at https://amka-ai-dashboard.vercel.app/; sign-in requires approved backend and identity settings. The existing Vite demo in `../frontend` is deliberately separate. No fake login, mock financial data or browser storage is available in the application.
 
 ## Run locally
 
@@ -31,4 +31,4 @@ The test fixture signs JWTs with ephemeral keys, checks the authorization code a
 - Business-scoped overview, confirmed transaction list, explicit proposal confirmation, review of WhatsApp drafts and append-only correction/void history.
 - Exact decimal-string display, Johannesburg date boundaries, unknown activity distinct from recorded zero, no interpretation as bank balance or profit.
 - Server-only access token in encrypted, HttpOnly, host-scoped Secure cookie in HTTPS; max 15-minute local session, no refresh token or browser bearer. Access tokens must fit the conservative encrypted cookie limit. Provider MFA, account recovery, refresh/server-side session storage, rate controls and full logout behavior require approved integration.
-- No export, account deletion automation, external provider activation or production hosting here.
+- Owner-only private financial CSV requests and status, explicit download and cancellation with a one-hour expiry; backend export flag defaults off. See [exports staging](../docs/operations/exports-staging.md). No account deletion automation or live external provider activation.

@@ -43,7 +43,12 @@ export async function backend(
   config: WebConfig,
   accessToken: string,
   path: string,
-  options: { method?: string; body?: string; key?: string } = {},
+  options: {
+    method?: string;
+    body?: string;
+    key?: string;
+    download?: boolean;
+  } = {},
 ) {
   const target = new URL(`/api/v1/${path}`, config.apiOrigin);
   if (
@@ -52,7 +57,9 @@ export async function backend(
   )
     throw new Error("Invalid backend target.");
   const headers: Record<string, string> = {
-    Accept: "application/json",
+    Accept: options.download
+      ? "text/csv, application/json"
+      : "application/json",
     Authorization: `Bearer ${accessToken}`,
   };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
@@ -65,6 +72,22 @@ export async function backend(
     cache: "no-store",
     signal: AbortSignal.timeout(12000),
   });
+  if (options.download && response.ok) {
+    if (
+      response.status !== 200 ||
+      response.headers
+        .get("content-type")
+        ?.split(";")[0]
+        .trim()
+        .toLowerCase() !== "text/csv"
+    )
+      throw new Error("Invalid download response.");
+    return {
+      status: 200,
+      data: null,
+      csv: await readBounded(response.body, 512 * 1024),
+    };
+  }
   if (
     !response.headers
       .get("content-type")

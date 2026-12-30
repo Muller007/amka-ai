@@ -58,9 +58,23 @@ async function handle(request: NextRequest, context: Context) {
       {
         method: request.method,
         body,
+        download: match.download,
         key: match.idempotency ? suppliedKey! : undefined,
       },
     );
+    if (match.download && typeof result.csv === "string") {
+      const job = match.path.split("/").at(-2);
+      if (!job || !validUuid(job))
+        throw new Error("Invalid report identifier.");
+      return new NextResponse(result.csv, {
+        status: 200,
+        headers: {
+          ...noStore,
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="amka-report-${job}.csv"`,
+        },
+      });
+    }
     const response = NextResponse.json(result.data, {
       status: result.status,
       headers: noStore,
