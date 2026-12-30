@@ -4,7 +4,7 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 from amka.infrastructure.database.models import Base
-from amka.infrastructure.database.session import database_url
+from amka.infrastructure.database.session import database_connect_args, database_url
 
 config = context.config
 target_metadata = Base.metadata
@@ -23,7 +23,10 @@ def migrate_offline():
 
 def migrate_online():
     engine = create_engine(
-        database_url(), poolclass=pool.NullPool, hide_parameters=True
+        database_url(),
+        poolclass=pool.NullPool,
+        hide_parameters=True,
+        connect_args=database_connect_args(),
     )
     with engine.connect() as connection:
         context.configure(

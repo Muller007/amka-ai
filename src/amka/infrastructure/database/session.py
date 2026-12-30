@@ -21,6 +21,18 @@ def database_url(value: str | None = None) -> str:
     return candidate
 
 
+def database_connect_args():
+    schema = os.environ.get("AMKA_DATABASE_SCHEMA", "public")
+    if schema not in ("public", "amka_private"):
+        raise ValueError(
+            "Use public for local tests or amka_private for hosted deployments."
+        )
+    args = {"connect_timeout": 5}
+    if schema == "amka_private":
+        args["options"] = "-c search_path=amka_private,pg_catalog"
+    return args
+
+
 def make_sessions(url: str | None = None):
     engine = create_engine(
         database_url(url),
@@ -28,7 +40,7 @@ def make_sessions(url: str | None = None):
         pool_size=5,
         max_overflow=5,
         pool_timeout=5,
-        connect_args={"connect_timeout": 5},
+        connect_args=database_connect_args(),
         hide_parameters=True,
     )
     return sessionmaker(engine, expire_on_commit=False)
