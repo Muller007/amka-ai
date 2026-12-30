@@ -4,12 +4,12 @@
 
 AMKA helps informal and micro-business owners record their financial activity and understand it. Its financial source of truth is a deterministic, confirmed ledger; AI may propose an interpretation but cannot commit an entry. This repository is AMKA's canonical home.
 
-## Current status: identity and consent foundation / pre-pilot
+## Current status: secure WhatsApp ingress / pre-pilot
 
 The [AMKA 2.0 implementation baseline](docs/architecture/AMKA-2.0-implementation.md) follows the supplied Architecture Design Blueprint. [Accepted product principles](docs/architecture/decisions/ADR-0001-product-principles.md) and [foundation ADR](docs/architecture/decisions/ADR-0002-v2-foundation.md) explain the decisions and remaining gates.
 
-- **Implemented in the new core:** Python 3.12+ / FastAPI / PostgreSQL, reviewed Alembic schema, Decimal money, membership authorization, pending proposals, explicit confirmation, retries, append-only adjustments, deterministic reports and atomic audit/outbox records. Verified external access-token adapter, user enrollment, versioned service acknowledgement and optional WhatsApp consent, revocable sessions and recipient-bound business invitations.
-- **Not implemented or deployed:** live managed identity provider and authenticated client UI, verified channel linking, signed WhatsApp ingestion, production AI/provider adapter, background delivery, export/data subject jobs, Next.js authenticated dashboard, live database, performance and privacy/pilot sign-off.
+- **Implemented in the new core:** Python 3.12+ / FastAPI / PostgreSQL, reviewed Alembic schema, Decimal money, membership authorization, pending proposals, explicit confirmation, retries, append-only adjustments, deterministic reports and atomic audit/outbox records. Verified external access-token adapter, user enrollment, versioned service acknowledgement and optional WhatsApp consent, revocable sessions and recipient-bound business invitations. Signed Twilio webhook, possession-based linking, business/consent generation checks, durable encrypted inbox and lease/retry/expiry/maintenance controls.
+- **Not implemented or deployed:** live managed identity provider and authenticated client UI, activated WhatsApp sender or verified live provider contract, production AI extraction and outbound delivery, export/data subject jobs, Next.js authenticated dashboard, live database, performance and privacy/pilot sign-off.
 - **Web companion:** `frontend/` is a responsive local demonstration; fictional data only. It does not connect to the backend.
 - **Legacy sandbox:** historical root-level Flask/AI/database files remain for reference and runtime investigation; they are **not** the AMKA 2.0 entrypoint and must not be newly deployed. The existing sandbox has not been changed. The previous README and prototype are preserved in Git history at `0e30c740`.
 
@@ -24,6 +24,8 @@ amka-ai/
     application/              # contracts and identity/provider-independent ports
     infrastructure/database/  # SQLAlchemy transactional adapter
     infrastructure/auth/      # explicit trusted access-token verifier
+    infrastructure/messaging/ # signed provider adapter and encrypted payloads
+    worker/                   # trusted maintenance entrypoint (no AI or outbound sends)
     api/                      # versioned FastAPI entrypoint
   migrations/                 # Alembic; never create tables at startup
   tests/unit/
@@ -54,7 +56,7 @@ python -m pytest
 PYTHONPATH=src uvicorn amka.api.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
-`/health` is liveness. `/ready` deliberately returns 503 until an identity adapter and the expected database migration are present. Protected APIs return 401 with no trusted authenticated actor adapter; an arbitrary user ID or header **cannot** authorize a request. No demo login is shipped. Integration tests cover both the existing test-only actor injection and cryptographically signed synthetic access tokens, and reject non-loopback or non-test database targets. See [identity ADR](docs/architecture/decisions/ADR-0003-identity-and-consent.md) and [identity staging runbook](docs/operations/identity-staging.md) for configuration and enrollment, consent and membership API contracts. Enrollment remains disabled by default. The destructive downgrade is only for disposable test databases; use reviewed forward migrations against any persistent data.
+`/health` is liveness. `/ready` deliberately returns 503 until an identity adapter and the expected database migration are present. Protected APIs return 401 with no trusted authenticated actor adapter; an arbitrary user ID or header **cannot** authorize a request. No demo login is shipped. Integration tests cover both the existing test-only actor injection and cryptographically signed synthetic access tokens, and reject non-loopback or non-test database targets. See [identity ADR](docs/architecture/decisions/ADR-0003-identity-and-consent.md) and [identity staging runbook](docs/operations/identity-staging.md) for configuration and enrollment, consent and membership API contracts. Enrollment remains disabled by default. See the [WhatsApp ADR](docs/architecture/decisions/ADR-0004-signed-whatsapp-ingress.md) and [WhatsApp staging runbook](docs/operations/whatsapp-staging.md) for the signed ingress, link and inbox contract. Ingress and separate contact opt-in default off; no provider or real users configured. The destructive downgrade is only for disposable test databases; use reviewed forward migrations against any persistent data.
 
 The API contract is exposed at `/api/v1/openapi.json`. Proposal and adjustment creation require a UUID `Idempotency-Key` header. Confirm/reject uses the scoped proposal ID. Reports take explicit start-inclusive/end-exclusive local dates.
 
