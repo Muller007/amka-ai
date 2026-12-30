@@ -24,7 +24,9 @@ class Conflict(Exception):
 
 
 class ExtractionPort(Protocol):
-    def interpret(self, text: str, locale: str) -> ExtractionCandidate: ...
+    def interpret(
+        self, text: str, locale: str, reference_date: date
+    ) -> ExtractionCandidate: ...
 
 
 class LedgerPort(Protocol):

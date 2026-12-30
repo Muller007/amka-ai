@@ -10,6 +10,7 @@ from uuid import UUID
 from sqlalchemy import select, text
 
 from amka.application.identity import (
+    AI_PURPOSE,
     PURPOSE,
     WHATSAPP_PURPOSE,
     AuthenticationRequired,
@@ -238,16 +239,36 @@ class PostgresIdentity:
             )
 
     def grant_whatsapp_consent(self, principal, command, correlation):
-        # Collect only after the owner enables a reviewed, purpose-specific opt-in.
-        # This does not link a phone, prove number ownership or send a message.
-        if not self.policy.whatsapp_opt_in_enabled:
+        return self._grant_optional_consent(
+            principal,
+            command,
+            correlation,
+            WHATSAPP_PURPOSE,
+            self.policy.whatsapp_opt_in_enabled,
+            "whatsapp",
+        )
+
+    def grant_ai_consent(self, principal, command, correlation):
+        return self._grant_optional_consent(
+            principal,
+            command,
+            correlation,
+            AI_PURPOSE,
+            self.policy.ai_opt_in_enabled,
+            "ai",
+        )
+
+    def _grant_optional_consent(
+        self, principal, command, correlation, purpose, enabled, label
+    ):
+        if not enabled:
             raise EnrollmentClosed()
         if (
             command.notice_version != self.policy.version
             or command.consented is not True
         ):
             raise Conflict(
-                "Review the current WhatsApp contact notice before opting in."
+                "Review the current optional processing notice before opting in."
             )
         with self.sessions.begin() as session:
             identity = self._identity(session, principal)
@@ -256,11 +277,11 @@ class PostgresIdentity:
             actor = self._session(session, identity, principal, correlation)
             if self._current_notice(session, actor.user_id) is None:
                 raise ConsentRequired()
-            row = self._active_consent(session, actor.user_id, WHATSAPP_PURPOSE)
+            row = self._active_consent(session, actor.user_id, purpose)
             if row is None:
                 row = ConsentRecord(
                     user_id=actor.user_id,
-                    purpose=WHATSAPP_PURPOSE,
+                    purpose=purpose,
                     notice_version=self.policy.version,
                     captured_at=self.clock(),
                 )
@@ -269,7 +290,7 @@ class PostgresIdentity:
                 audit(
                     session,
                     actor.user_id,
-                    "whatsapp.consent_granted",
+                    f"{label}.consent_granted",
                     row.id,
                     correlation,
                 )
@@ -293,11 +314,10 @@ class PostgresIdentity:
                 raise NotFound()
             if row.withdrawn_at is None:
                 row.withdrawn_at = self.clock()
-                action = (
-                    "whatsapp.consent_withdrawn"
-                    if row.purpose == WHATSAPP_PURPOSE
-                    else "notice.withdrawn"
-                )
+                action = {
+                    WHATSAPP_PURPOSE: "whatsapp.consent_withdrawn",
+                    AI_PURPOSE: "ai.consent_withdrawn",
+                }.get(row.purpose, "notice.withdrawn")
                 audit(session, actor.user_id, action, row.id, correlation)
             return consent_view(row)
 

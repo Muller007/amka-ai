@@ -36,6 +36,7 @@ def _proposal(p: Proposal) -> dict:
         "amount": _amount(p.amount),
         "currency": p.currency,
         "occurred_at": p.occurred_at,
+        "time_precision": p.time_precision,
         "description": p.description,
         "expires_at": p.expires_at,
     }
@@ -50,6 +51,7 @@ def _transaction(t: FinancialTransaction) -> dict:
         "amount": _amount(t.amount),
         "currency": t.currency,
         "occurred_at": t.occurred_at,
+        "time_precision": t.time_precision,
         "recorded_at": t.recorded_at,
         "source": t.source,
         "description": t.description,
@@ -148,6 +150,37 @@ def _outbox(session, business, event, resource):
     )
 
 
+def _commit_proposal(session, proposal, actor, correlation, now):
+    """Called only after scoped explicit confirmation under a transaction/row lock."""
+    if proposal.state != "pending" or proposal.expires_at <= now:
+        raise Conflict("Proposal is not pending or has expired.")
+    tx = FinancialTransaction(
+        business_id=proposal.business_id,
+        proposal_id=proposal.id,
+        actor_id=actor,
+        direction=proposal.direction,
+        amount=money(proposal.amount),
+        currency=proposal.currency,
+        occurred_at=proposal.occurred_at,
+        description=proposal.description,
+        time_precision=proposal.time_precision,
+        source=proposal.source,
+    )
+    session.add(tx)
+    session.flush()
+    proposal.state = "confirmed"
+    _audit(
+        session,
+        proposal.business_id,
+        actor,
+        "transaction.confirmed",
+        tx.id,
+        correlation,
+    )
+    _outbox(session, proposal.business_id, "transaction.confirmed", tx.id)
+    return tx
+
+
 def _effective_view(business_id):
     """Preserve original rows; compute effective values from latest scoped adjustment."""
     latest = (
@@ -175,6 +208,10 @@ def _effective_view(business_id):
             t.id,
             t.recorded_at,
             t.source,
+            case(
+                (latest.c.kind == "correct", literal("timestamp")),
+                else_=t.time_precision,
+            ).label("time_precision"),
             func.coalesce(latest.c.direction, t.direction).label("direction"),
             func.coalesce(latest.c.amount, t.amount).label("amount"),
             func.coalesce(latest.c.currency, t.currency).label("currency"),
@@ -283,26 +320,9 @@ class PostgresLedger:
             )
             if existing is not None:
                 return _transaction(existing)
-            if proposal.state != "pending" or proposal.expires_at <= self.clock():
-                raise Conflict("Proposal is not pending or has expired.")
-            tx = FinancialTransaction(
-                business_id=business,
-                proposal_id=proposal.id,
-                actor_id=actor,
-                direction=proposal.direction,
-                amount=money(proposal.amount),
-                currency=proposal.currency,
-                occurred_at=proposal.occurred_at,
-                description=proposal.description,
-                source=proposal.source,
-            )
-            session.add(tx)
-            session.flush()
-            proposal.state = "confirmed"
-            _audit(
-                session, business, actor, "transaction.confirmed", tx.id, correlation
-            )
-            _outbox(session, business, "transaction.confirmed", tx.id)
+            if proposal.source != "web":
+                raise Conflict("Use the capture review workflow for this proposal.")
+            tx = _commit_proposal(session, proposal, actor, correlation, self.clock())
             return _transaction(tx)
 
     def reject(self, actor, proposal_id, correlation):

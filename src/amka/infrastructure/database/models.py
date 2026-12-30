@@ -178,6 +178,9 @@ class Proposal(Base):
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
+    time_precision: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="timestamp"
+    )
     description: Mapped[str] = mapped_column(String(240), nullable=False)
     source: Mapped[str] = mapped_column(String(16), nullable=False)
     state: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
@@ -186,6 +189,9 @@ class Proposal(Base):
         DateTime(timezone=True), nullable=False
     )
     __table_args__ = (
+        CheckConstraint(
+            "time_precision IN ('date','timestamp')", name="ck_proposal_time_precision"
+        ),
         UniqueConstraint(
             "business_id", "actor_id", "client_request_id", name="uq_proposal_request"
         ),
@@ -220,9 +226,16 @@ class FinancialTransaction(Base):
         DateTime(timezone=True), nullable=False
     )
     recorded_at: Mapped[datetime] = timestamp()
+    time_precision: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="timestamp"
+    )
     description: Mapped[str] = mapped_column(String(240), nullable=False)
     source: Mapped[str] = mapped_column(String(16), nullable=False)
     __table_args__ = (
+        CheckConstraint(
+            "time_precision IN ('date','timestamp')",
+            name="ck_transaction_time_precision",
+        ),
         UniqueConstraint("id", "business_id", name="uq_transaction_business"),
         ForeignKeyConstraint(
             ["proposal_id", "business_id"],
@@ -489,4 +502,111 @@ class InboundPayload(Base):
         Index("ix_inbound_payload_ready", "available_at", "leased_until"),
         Index("ix_inbound_payload_expiry", "expires_at"),
         Index("ix_inbound_payload_user", "user_id"),
+    )
+
+
+class CaptureDraft(Base):
+    __tablename__ = "amka_capture_drafts"
+    id: Mapped[UUID] = identifier()
+    origin_message_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_inbound_messages.id"), unique=True, nullable=False
+    )
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("amka_users.id"), nullable=False)
+    business_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_businesses.id"), nullable=False
+    )
+    identity_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_messaging_identities.id"), nullable=False
+    )
+    generation: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    notice_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_consent_records.id"), nullable=False
+    )
+    consent_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_consent_records.id"), nullable=False
+    )
+    ai_consent_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("amka_consent_records.id")
+    )
+    review_ref: Mapped[UUID] = mapped_column(
+        Uuid, nullable=False, unique=True, default=uuid4
+    )
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    fields: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    clarification_field: Mapped[str | None] = mapped_column(String(16))
+    created_at: Mapped[datetime] = timestamp()
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    transaction_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("amka_financial_transactions.id"), unique=True
+    )
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('clarification','pending','confirmed','rejected','expired')",
+            name="ck_capture_state",
+        ),
+        CheckConstraint(
+            "(state = 'confirmed') = (transaction_id IS NOT NULL)",
+            name="ck_capture_confirmed",
+        ),
+        CheckConstraint(
+            "(state = 'clarification') = (clarification_field IS NOT NULL)",
+            name="ck_capture_clarification",
+        ),
+        CheckConstraint(
+            "clarification_field IS NULL OR clarification_field IN ('direction','amount','date','description')",
+            name="ck_capture_field",
+        ),
+        Index(
+            "ix_capture_actor_business_created", "user_id", "business_id", "created_at"
+        ),
+        Index("ix_capture_state_expiry", "state", "expires_at"),
+    )
+
+
+class CaptureOutcome(Base):
+    """Safe outcome reference for later outbound renderer, no model/text payload."""
+
+    __tablename__ = "amka_capture_outcomes"
+    message_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_inbound_messages.id"), primary_key=True
+    )
+    draft_id: Mapped[UUID | None] = mapped_column(ForeignKey("amka_capture_drafts.id"))
+    review_ref: Mapped[UUID | None] = mapped_column(Uuid)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("amka_users.id"), nullable=False)
+    business_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_businesses.id"), nullable=False
+    )
+    identity_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_messaging_identities.id"), nullable=False
+    )
+    generation: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    notice_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_consent_records.id"), nullable=False
+    )
+    consent_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_consent_records.id"), nullable=False
+    )
+    outcome: Mapped[str] = mapped_column(String(40), nullable=False)
+    created_at: Mapped[datetime] = timestamp()
+
+
+class AIExtractionAttempt(Base):
+    """Cost/privacy reservation: record one permitted attempt, never its prompt or response."""
+
+    __tablename__ = "amka_ai_extraction_attempts"
+    message_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_inbound_messages.id"), primary_key=True
+    )
+    attempt: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("amka_users.id"), nullable=False)
+    consent_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_consent_records.id"), nullable=False
+    )
+    created_at: Mapped[datetime] = timestamp()
+    __table_args__ = (
+        CheckConstraint("attempt BETWEEN 1 AND 3", name="ck_ai_attempt_range"),
+        Index("ix_ai_attempt_user_created", "user_id", "created_at"),
+        Index("ix_ai_attempt_created", "created_at"),
     )
