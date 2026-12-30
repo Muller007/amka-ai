@@ -1,13 +1,15 @@
 """Transactional application adapter. All resource access is tenant-scoped."""
 
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, func, literal, select
+from sqlalchemy import Date, and_, case, cast, func, literal, select
 
 from amka.application.contracts import ProposalInput
 from amka.application.ports import Conflict, Forbidden, NotFound
+from amka.application.reporting import calendar_period
 from amka.domain.ledger import DomainError, money, period_bounds, utc_time
 from amka.infrastructure.database.models import (
     Adjustment,
@@ -227,6 +229,69 @@ def _effective_view(business_id):
     )
 
 
+def _report_rows(session, business, start, end):
+    """One snapshot query over the effective ledger, grouped by local calendar day."""
+    low, high = period_bounds(start, end, business.timezone)
+    view = _effective_view(business.id)
+    day = cast(func.timezone(business.timezone, view.c.occurred_at), Date).label("day")
+    return session.execute(
+        select(
+            day,
+            func.coalesce(
+                func.sum(case((view.c.direction == "income", view.c.amount), else_=0)),
+                0,
+            ).label("income"),
+            func.coalesce(
+                func.sum(case((view.c.direction == "expense", view.c.amount), else_=0)),
+                0,
+            ).label("expenses"),
+            func.count().label("count"),
+        )
+        .where(
+            view.c.occurred_at >= low,
+            view.c.occurred_at < high,
+            view.c.currency == business.base_currency,
+        )
+        .group_by(day)
+        .order_by(day)
+    ).all()
+
+
+def _figures(income, expenses, count):
+    with localcontext() as context:
+        context.prec = 60
+        return {
+            "confirmed_count": count,
+            "has_records": count > 0,
+            "recorded_income": _amount(income) if count else None,
+            "recorded_expenses": _amount(expenses) if count else None,
+            "net_recorded_movement": _amount(income - expenses) if count else None,
+        }
+
+
+def _report_summary(business, start, end, rows):
+    # Numeric sums are exact; use a sufficiently wide context for bounded PostgreSQL totals.
+    with localcontext() as context:
+        context.prec = 60
+        income = sum((row.income for row in rows), Decimal(0))
+        expenses = sum((row.expenses for row in rows), Decimal(0))
+        count = sum(row.count for row in rows)
+        return {
+            "period_start": start,
+            "period_end_exclusive": end,
+            "timezone": business.timezone,
+            "currency": business.base_currency,
+            **_figures(income, expenses, count),
+            "caveat": DISCLAIMER,
+        }
+
+
+def _summary(session, business, start, end):
+    return _report_summary(
+        business, start, end, _report_rows(session, business, start, end)
+    )
+
+
 class PostgresLedger:
     def __init__(self, sessions, clock=lambda: datetime.now(UTC)):
         self.sessions = sessions
@@ -374,6 +439,10 @@ class PostgresLedger:
                     existing.kind != command.kind
                     or existing.reason != command.reason
                     or (
+                        command.expected_revision is not None
+                        and existing.sequence - 1 != command.expected_revision
+                    )
+                    or (
                         command.replacement is not None
                         and not _matches(existing, command.replacement)
                     )
@@ -391,6 +460,12 @@ class PostgresLedger:
                 .order_by(Adjustment.sequence.desc())
                 .limit(1)
             )
+            if command.expected_revision is not None and command.expected_revision != (
+                last.sequence if last else 0
+            ):
+                raise Conflict(
+                    "The transaction changed. Review its latest revision before adjusting."
+                )
             if last is not None and last.kind == "void":
                 raise Conflict("A voided transaction cannot be changed.")
             replacement = command.replacement
@@ -468,42 +543,81 @@ class PostgresLedger:
     def summary(self, actor, business, start: date, end: date):
         with self.sessions.begin() as session:
             b = _authorize(session, actor, business)
-            low, high = period_bounds(start, end, b.timezone)
-            view = _effective_view(business)
-            row = session.execute(
-                select(
-                    func.coalesce(
-                        func.sum(
-                            case((view.c.direction == "income", view.c.amount), else_=0)
-                        ),
-                        0,
-                    ).label("income"),
-                    func.coalesce(
-                        func.sum(
-                            case(
-                                (view.c.direction == "expense", view.c.amount), else_=0
-                            )
-                        ),
-                        0,
-                    ).label("expenses"),
-                    func.count().label("count"),
-                ).where(
-                    view.c.occurred_at >= low,
-                    view.c.occurred_at < high,
-                    view.c.currency == b.base_currency,
+            return _summary(session, b, start, end)
+
+    def overview(self, actor, business, period, as_of=None):
+        with self.sessions.begin() as session:
+            b = _authorize(session, actor, business)
+            today = self.clock().astimezone(ZoneInfo(b.timezone)).date()
+            as_of = as_of or today
+            if as_of > today or as_of < date(1900, 1, 2):
+                raise DomainError("Choose a supported local date no later than today.")
+            start, end = calendar_period(period, as_of)
+            rows = _report_rows(session, b, start, end)
+            by_day = {row.day: row for row in rows}
+            daily = []
+            for offset in range((end - start).days):
+                day = start + timedelta(days=offset)
+                row = by_day.get(day)
+                daily.append(
+                    {"day": day, **_figures(row.income, row.expenses, row.count)}
+                    if row
+                    else {"day": day, **_figures(Decimal(0), Decimal(0), 0)}
                 )
-            ).one()
             return {
-                "period_start": start,
-                "period_end_exclusive": end,
-                "timezone": b.timezone,
-                "currency": b.base_currency,
-                "confirmed_count": row.count,
-                "has_records": row.count > 0,
-                "recorded_income": _amount(row.income) if row.count else None,
-                "recorded_expenses": _amount(row.expenses) if row.count else None,
-                "net_recorded_movement": _amount(row.income - row.expenses)
-                if row.count
-                else None,
-                "caveat": DISCLAIMER,
+                "period": period,
+                "as_of": as_of,
+                "summary": _report_summary(b, start, end, rows),
+                "daily": daily,
+            }
+
+    def reconciliation(self, actor, transaction_id):
+        """One authorized snapshot of original, latest effective version and audit trail."""
+        with self.sessions.begin() as session:
+            business = _scoped_business_id(
+                session, actor, FinancialTransaction, transaction_id
+            )
+            _authorize(session, actor, business)
+            transaction = session.scalar(
+                select(FinancialTransaction).where(
+                    FinancialTransaction.id == transaction_id,
+                    FinancialTransaction.business_id == business,
+                )
+            )
+            history = list(
+                session.scalars(
+                    select(Adjustment)
+                    .where(
+                        Adjustment.transaction_id == transaction_id,
+                        Adjustment.business_id == business,
+                    )
+                    .order_by(Adjustment.sequence)
+                )
+            )
+            latest = history[-1] if history else None
+            effective = _transaction(transaction)
+            if latest is not None:
+                if latest.kind == "void":
+                    effective = None
+                else:
+                    effective.update(
+                        {
+                            "direction": latest.direction,
+                            "amount": _amount(latest.amount),
+                            "currency": latest.currency,
+                            "occurred_at": latest.occurred_at,
+                            "time_precision": "timestamp",
+                            "description": latest.description,
+                        }
+                    )
+            return {
+                "original": _transaction(transaction),
+                "effective": effective,
+                "state": "voided"
+                if effective is None
+                else "corrected"
+                if latest
+                else "original",
+                "revision": latest.sequence if latest else 0,
+                "adjustments": [_adjustment(item) for item in history],
             }

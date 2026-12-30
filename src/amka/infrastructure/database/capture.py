@@ -21,6 +21,7 @@ from amka.application.capture import (
 )
 from amka.application.identity import AI_PURPOSE
 from amka.application.ports import Conflict, NotFound
+from amka.application.reporting import report_command
 from amka.domain.ledger import DomainError, money
 from amka.infrastructure.database.ledger import (
     _audit,
@@ -330,7 +331,7 @@ class PostgresCapture:
         )
         return "confirmed"
 
-    def _record_outcome(self, session, row, outcome, draft=None):
+    def _record_outcome(self, session, row, outcome, draft=None, *, period=None):
         session.add(
             CaptureOutcome(
                 message_id=row.message_id,
@@ -343,6 +344,8 @@ class PostgresCapture:
                 notice_id=row.notice_id,
                 consent_id=row.consent_id,
                 outcome=outcome,
+                report_start=period[0] if period else None,
+                report_end=period[1] if period else None,
             )
         )
         # The eventual dispatcher must revalidate recipient scope and review reference.
@@ -359,6 +362,12 @@ class PostgresCapture:
             if row is None:
                 return "stale_lease"
             event = session.get(InboundMessage, row.message_id)
+            reference = event.received_at.astimezone(ZONE).date()
+            period = report_command(work.body, reference)
+            if period:
+                return self._record_outcome(
+                    session, row, "summary_requested", period=period
+                )
             if not self._writable(session, row):
                 return self._record_outcome(session, row, "read_only")
             command = control_command(work.body)
@@ -378,7 +387,6 @@ class PostgresCapture:
                     return self._record_outcome(session, row, "stale_review")
                 outcome = self._apply(session, draft, command, event.correlation_id)
                 return self._record_outcome(session, row, outcome, draft)
-            reference = event.received_at.astimezone(ZONE).date()
             reservation = (
                 session.get(AIExtractionAttempt, (row.message_id, work.attempt))
                 if ai_consent_id is not None
@@ -403,9 +411,7 @@ class PostgresCapture:
                 return self._record_outcome(
                     session,
                     row,
-                    "summary_pending"
-                    if candidate.intent == "summary"
-                    else "unsupported",
+                    "summary_help" if candidate.intent == "summary" else "unsupported",
                 )
             fields, missing = grounded_fields(candidate, work.body, reference)
             if fields is None:
@@ -572,7 +578,11 @@ class CaptureProcessor:
         context = self.capture.context(work)
         if context is None:
             return "stale_lease"
-        if control_command(work.body) or not context.writable:
+        if (
+            control_command(work.body)
+            or report_command(work.body, context.reference_date)
+            or not context.writable
+        ):
             return self.capture.complete(work)
         candidate = self.local.interpret(
             work.body, context.locale, context.reference_date

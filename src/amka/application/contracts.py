@@ -94,3 +94,4 @@ class AdjustmentInput(StrictModel):
     kind: Literal["correct", "void"]
     reason: StrictStr = Field(min_length=1, max_length=240)
     replacement: ProposalInput | None = None
+    expected_revision: int | None = Field(default=None, strict=True, ge=0)

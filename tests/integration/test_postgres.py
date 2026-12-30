@@ -432,3 +432,108 @@ def test_database_rejects_cross_business_and_nonpositive_transaction(env):
             )
         )
     assert summary(clients["owner"], ids).json()["confirmed_count"] == 0
+
+
+def test_calendar_reports_and_versioned_reconciliation(env):
+    _sessions, ids, clients, _app = env
+    owner, viewer, other = (clients[name] for name in ("owner", "viewer", "other"))
+    base = paths(ids)
+    overview = base + "/reports/overview?period=week&as_of=2026-12-30"
+    initial = viewer.get(overview)
+    assert initial.status_code == 200, initial.text
+    initial = initial.json()
+    assert initial["summary"]["period_start"] == "2026-12-28"
+    assert initial["summary"]["period_end_exclusive"] == "2026-12-31"
+    assert len(initial["daily"]) == 3
+    assert all(
+        not d["has_records"] and d["recorded_income"] is None for d in initial["daily"]
+    )
+    assert other.get(overview).status_code == 404
+
+    # 22:30 UTC on 28 December is 29 December in Johannesburg.
+    payload = PAYLOAD | {"occurred_at": "2026-12-28T22:30:00Z", "amount": "100.1234"}
+    pid = propose(owner, ids, payload).json()["id"]
+    tx = confirmation(owner, pid).json()["id"]
+    pending = propose(owner, ids, payload | {"amount": "999"}).json()["id"]
+    assert pending
+    expense = propose(
+        owner,
+        ids,
+        PAYLOAD
+        | {
+            "direction": "expense",
+            "amount": "30.0001",
+            "occurred_at": "2026-12-30T05:00:00Z",
+        },
+    ).json()["id"]
+    confirmation(owner, expense)
+    report = viewer.get(overview).json()
+    assert report["summary"]["recorded_income"] == "100.1234"
+    assert report["summary"]["recorded_expenses"] == "30.0001"
+    assert report["summary"]["net_recorded_movement"] == "70.1233"
+    assert not report["daily"][0]["has_records"]
+    assert report["daily"][1]["recorded_income"] == "100.1234"
+    assert report["daily"][2]["recorded_expenses"] == "30.0001"
+    assert (
+        viewer.get(base + "/reports/overview?period=month&as_of=2026-12-30").json()[
+            "summary"
+        ]["confirmed_count"]
+        == 2
+    )
+    assert (
+        viewer.get(base + "/reports/overview?period=today&as_of=2026-12-31").status_code
+        == 422
+    )
+
+    url = f"/api/v1/transactions/{tx}/reconciliation"
+    adjust_url = f"/api/v1/transactions/{tx}/adjustments"
+    original = viewer.get(url).json()
+    assert original["revision"] == 0 and original["state"] == "original"
+    assert original["original"] == original["effective"]
+    assert other.get(url).status_code == 404
+    correction = {
+        "kind": "correct",
+        "reason": "Receipt reconciliation",
+        "expected_revision": 0,
+        "replacement": payload | {"amount": "125.0050"},
+    }
+    key = {"Idempotency-Key": str(uuid4())}
+    response = owner.post(adjust_url, json=correction, headers=key)
+    assert response.status_code == 200, response.text
+    assert (
+        owner.post(adjust_url, json=correction, headers=key).json()["id"]
+        == response.json()["id"]
+    )
+    stale = owner.post(
+        adjust_url,
+        json={"kind": "void", "reason": "Stale", "expected_revision": 0},
+        headers={"Idempotency-Key": str(uuid4())},
+    )
+    assert stale.status_code == 409
+    current = viewer.get(url).json()
+    assert current["revision"] == 1 and current["state"] == "corrected"
+    assert current["original"]["amount"] == "100.1234"
+    assert current["effective"]["amount"] == "125.0050"
+    assert len(current["adjustments"]) == 1
+    assert viewer.get(overview).json()["summary"]["recorded_income"] == "125.0050"
+    assert (
+        owner.post(
+            adjust_url,
+            json={"kind": "void", "reason": "Duplicate", "expected_revision": 1},
+            headers={"Idempotency-Key": str(uuid4())},
+        ).status_code
+        == 200
+    )
+    voided = viewer.get(url).json()
+    assert (
+        voided["revision"] == 2
+        and voided["state"] == "voided"
+        and voided["effective"] is None
+    )
+    assert voided["original"]["amount"] == "100.1234"
+    report = viewer.get(overview).json()
+    assert (
+        report["summary"]["confirmed_count"] == 1
+        and report["summary"]["recorded_income"] == "0.0000"
+    )
+    assert report["daily"][1]["recorded_income"] is None

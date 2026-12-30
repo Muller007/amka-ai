@@ -1,11 +1,12 @@
 """PostgreSQL persistence schema. Changes must have reviewed Alembic revisions."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -589,7 +590,45 @@ class CaptureOutcome(Base):
         ForeignKey("amka_consent_records.id"), nullable=False
     )
     outcome: Mapped[str] = mapped_column(String(40), nullable=False)
+    report_start: Mapped[date | None] = mapped_column(Date)
+    report_end: Mapped[date | None] = mapped_column(Date)
     created_at: Mapped[datetime] = timestamp()
+    __table_args__ = (
+        CheckConstraint(
+            "(outcome = 'summary_requested' AND report_start IS NOT NULL AND report_end IS NOT NULL AND report_end > report_start AND report_end - report_start <= 31) OR "
+            "(outcome <> 'summary_requested' AND report_start IS NULL AND report_end IS NULL)",
+            name="ck_capture_report_period",
+        ),
+    )
+
+
+class OutboundReply(Base):
+    """Delivery metadata only: no destination, reply text or credentials."""
+
+    __tablename__ = "amka_outbound_replies"
+    outbox_id: Mapped[UUID] = mapped_column(
+        ForeignKey("amka_outbox_events.id"), primary_key=True
+    )
+    state: Mapped[str] = mapped_column(String(20), nullable=False)
+    claimed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    checked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    provider_sid: Mapped[str | None] = mapped_column(String(34), unique=True)
+    reason: Mapped[str | None] = mapped_column(String(40))
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('working','retry_wait','accepted','delivered','read','failed','suppressed','uncertain')",
+            name="ck_outbound_reply_state",
+        ),
+        CheckConstraint(
+            "state NOT IN ('accepted','delivered','read') OR provider_sid IS NOT NULL",
+            name="ck_outbound_reply_sid",
+        ),
+        Index("ix_outbound_reply_check", "state", "checked_at"),
+    )
 
 
 class AIExtractionAttempt(Base):

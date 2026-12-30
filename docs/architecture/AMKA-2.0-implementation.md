@@ -28,7 +28,7 @@ WhatsApp provider (signed, durable ingress; off by default)     Web (future auth
                                         |
            confirmed effective ledger -> deterministic reports
                                         |
-                      worker delivery (future, not wired)
+                      scoped worker delivery + status (off by default)
 ```
 
 - Internal user UUID is distinct from verified channel identity. Business roles are explicit and membership is scoped.
@@ -36,7 +36,7 @@ WhatsApp provider (signed, durable ingress; off by default)     Web (future auth
 - Server actor resolution uses verified asymmetric access tokens from an explicitly configured issuer; unconfigured defaults reject every protected request. The test-only injected port is unavailable through HTTP or environment configuration. No browser-supplied user/business ID proves membership; no demo authentication bypass.
 - Proposal confirmation is a permission-checked, locked, atomic idempotent command. An existing transaction is returned on replay; uncertain or expired proposals cannot be confirmed.
 - Original transactions are immutable at the service interface; corrections and voids append adjustment events with reasons and actor. The effective view is used for summaries. Explicit date ranges in business timezone and UTC event times. Absence of records means unknown activity, not a measured zero.
-- PostgreSQL is authoritative. Four decimal places, explicit ZAR for the SA pilot, exact Decimal arithmetic. No float financial arithmetic, cross-currency aggregation or automated credit decisions. Ledger and outbox writes are atomic; inbound encrypted inbox has claiming/retry/expiry controls. Capture worker and explicit review/confirmation are implemented; outbound delivery and actual worker deployment are not implemented yet.
+- PostgreSQL is authoritative. Four decimal places, explicit ZAR for the SA pilot, exact Decimal arithmetic. No float financial arithmetic, cross-currency aggregation or automated credit decisions. Ledger and outbox writes are atomic; inbound encrypted inbox has claiming/retry/expiry controls. Capture worker and explicit review/confirmation are implemented; reactive outbound replies and provider status polling are implemented but disabled by default; actual provider and worker deployment are not verified.
 
 ## Delivery scope and gate status
 
@@ -45,9 +45,9 @@ WhatsApp provider (signed, durable ingress; off by default)     Web (future auth
 | 0 Discovery | repo audit carried forward; current sensitive artefact hygiene; trust model and ADRs | owner verifies actual sandbox runtime, credential/data provenance, pilot assumptions |
 | 1 Foundation | installable Python 3.12+ modular package, FastAPI, PostgreSQL migration, SQLAlchemy, health/readiness, structured request metadata, CI | staging hosting, database restore, retention and SLO/RPO/RTO approval |
 | 2 Identity/business | verified-token adapter, stable UUID enrollment, notice history and separate optional channel consent, revocable sessions, owner-controlled invitations/membership | live provider contract, signup/login/recovery/MFA, verified channel linking, authenticated UI, rate limits, privacy review and staging tests |
-| 3 Messaging | verified Twilio webhook, scoped one-use possession proof, revocation, MessageSid idempotency, encrypted inbox, worker leases/retries and expiry/purge | actual provider/staging contract, scheduled purge, hosting/monitoring/rate limits, outbound handler, provider delivery and load testing |
-| 4 Capture | narrow local parser, optional structured-output provider adapter, conservative grounding, scoped expiring drafts, one-field clarification, version-bound explicit confirmation, atomic ledger and outcomes | provider and language evaluation, live staging consent/retention, outbound renderer/dispatcher, authenticated UX and cost/load tests |
-| 5 Ledger/reporting | transaction, append-only correction/void history, deterministic period summary, paginated ledger | private export jobs, consent/data subject process, full concurrency/load/recovery verification |
+| 3 Messaging | verified Twilio webhook, scoped one-use possession proof, revocation, MessageSid idempotency, encrypted inbox, worker leases/retries and expiry/purge | actual provider/staging contract, scheduled purge, hosting/monitoring/rate limits, actual outbound provider contract/delivery and load testing |
+| 4 Capture | narrow local parser, optional structured-output provider adapter, conservative grounding, scoped expiring drafts, one-field clarification, version-bound explicit confirmation, atomic ledger and outcomes | provider and language evaluation, live staging consent/retention, live outbound validation, authenticated UX and cost/load tests |
+| 5 Ledger/reporting | transaction, append-only correction/void history, deterministic calendar/daily reporting, paginated ledger, revision-aware reconciliation | private export jobs, consent/data subject process, full concurrency/load/recovery verification |
 | 6 Web dashboard | preserve local demo and align terminology; no real data connection | Next.js/TypeScript authenticated web dashboard, tested API contract and session lifecycle |
 | 7 Pilot | blocked | privacy/regulatory review, security, performance, backup restore, runbooks and go/no-go |
 | 8 Intelligence | excluded | evidence-led later expansion |
@@ -56,10 +56,14 @@ No live database creation/migration, provider credentials, sandbox reconfigurati
 
 ## Unresolved owner decisions
 
-Initial pilot size/workload; whether multiple businesses are enabled in MVP; provider/hosting/region and authentication vendor; legal retention periods and consent notices; supported languages/AI gates; support responsibility; SLO/RPO/RTO. Provisional development defaults are ZAR, Africa/Johannesburg, explicit inclusive-start/exclusive-end local dates (no implicit week), owner/editor write and viewer read; require owner review before pilot. No claims of POPIA compliance or performance guarantees.
+Initial pilot size/workload; whether multiple businesses are enabled in MVP; provider/hosting/region and authentication vendor; legal retention periods and consent notices; supported languages/AI gates; support responsibility; SLO/RPO/RTO. Provisional development defaults are ZAR, Africa/Johannesburg, explicit inclusive-start/exclusive-end local dates plus explicit Monday/week-to-date and month-to-date commands, owner/editor write and viewer read; require owner review before pilot. No claims of POPIA compliance or performance guarantees.
 
 ## Local verification, 2026-12-30
 
 - PostgreSQL 16.16, isolated synthetic database: migration upgrade/check → empty-database downgrade → upgrade/check matched SQLAlchemy metadata; 21 backend tests passed, including concurrent confirmation, rejected/expired proposals, exact decimal totals, cross-tenant/role denial, database ownership/amount constraints, correction/void history, local-date boundary, and rollback on an injected outbox failure.
 - Seven browser-only ledger tests passed; production Vite build succeeded. Desktop and 390 px mobile Chromium smoke tests confirmed proposal review, persistence, empty-period semantics and no JavaScript errors.
 - Python formatting/lint and pinned dependency consistency checks passed. CI repeats the backend checks on disposable PostgreSQL and the demo build. Starlette emitted a TestClient deprecation warning for httpx; Vite emitted nonfatal lucide-react client-directive warnings. These are not production readiness or load/security assessment.
+
+## Reply/report phase verification, 2026-12-30
+
+Isolated PostgreSQL 16.2: 110 tests passed (including synthetic signed events, explicit summary periods, exact daily totals, revision conflicts, concurrent reply reservation, scope change during provider lookup, incorrect provider origin, stale draft suppression, retry/uncertainty, delivery polling and revocation, quotas/expiry and metadata minimization). Migration 0005 upgrade/check, empty-disposable-DB downgrade/upgrade/check, maintenance CLI, default-disabled sender, Ruff and pinned dependency checks passed. No actual provider requests, real authentication session, phone, payment, production data or live deployment used; Starlette's existing TestClient/httpx deprecation warning remains. See [reply/report ADR](decisions/ADR-0006-secure-replies-and-reporting.md) and [staging runbook](../operations/replies-reporting-staging.md) for unresolved provider, operational and privacy gates.

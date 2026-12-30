@@ -48,6 +48,7 @@ from amka.application.messaging import (
     WebhookTooLarge,
 )
 from amka.application.ports import Conflict, Forbidden, NotFound
+from amka.application.reporting import Period
 from amka.domain.ledger import DomainError
 from amka.infrastructure.auth.tokens import (
     AuthSettings,
@@ -68,7 +69,7 @@ from amka.infrastructure.messaging.twilio import (
     TwilioSettings,
 )
 
-REVISION = "0004_amka_capture"
+REVISION = "0005_amka_replies_reports"
 logger = logging.getLogger("amka.requests")
 ActorResolver = Callable[[Request], UUID | None]
 
@@ -148,6 +149,30 @@ class SummaryView(BaseModel):
     recorded_expenses: str | None
     net_recorded_movement: str | None
     caveat: str
+
+
+class DailyReportView(BaseModel):
+    day: date
+    confirmed_count: int
+    has_records: bool
+    recorded_income: str | None
+    recorded_expenses: str | None
+    net_recorded_movement: str | None
+
+
+class OverviewView(BaseModel):
+    period: Period
+    as_of: date
+    summary: SummaryView
+    daily: list[DailyReportView]
+
+
+class ReconciliationView(BaseModel):
+    original: TransactionView
+    effective: TransactionView | None
+    state: Literal["original", "corrected", "voided"]
+    revision: int
+    adjustments: list[AdjustmentView]
 
 
 def create_app(
@@ -751,6 +776,27 @@ def create_app(
         actor: Annotated[UUID, Depends(require_actor)],
     ):
         return ledger.summary(actor, business_id, start, end)
+
+    @app.get(
+        "/api/v1/businesses/{business_id}/reports/overview", response_model=OverviewView
+    )
+    def overview(
+        business_id: UUID,
+        actor: Annotated[UUID, Depends(require_actor)],
+        period: Period = "month",
+        as_of: date | None = None,
+    ):
+        return ledger.overview(actor, business_id, period, as_of)
+
+    @app.get(
+        "/api/v1/transactions/{transaction_id}/reconciliation",
+        response_model=ReconciliationView,
+    )
+    def reconciliation(
+        transaction_id: UUID,
+        actor: Annotated[UUID, Depends(require_actor)],
+    ):
+        return ledger.reconciliation(actor, transaction_id)
 
     @app.post(
         "/api/v1/transactions/{transaction_id}/adjustments",
